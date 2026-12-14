@@ -1196,7 +1196,8 @@ class OmaTvMoteWorker:
         avahi_hosts: List[str] = []
         if req.get("mdns", True):
             avahi_map = await discover_avahi_devices(timeout=min(3.0, float(timeout)))
-            self.avahi_hints.update(avahi_map)
+            if avahi_map:
+                self.avahi_hints = dict(avahi_map)
             avahi_hosts = list(avahi_map.keys())
             for ip in avahi_hosts:
                 if ip not in clean_hosts and len(clean_hosts) < MAX_HOSTS:
@@ -1221,6 +1222,8 @@ class OmaTvMoteWorker:
             except Exception:
                 pass
 
+        active_addr = str(getattr(self.active_config, "address", "")) if self.active_config is not None else ""
+        active_ident = str(getattr(self.active_config, "identifier", "")) if self.active_config is not None else ""
         dedup: Dict[str, Any] = {}
         for cfg in found:
             key = str(getattr(cfg, "identifier", "") or getattr(cfg, "address", ""))
@@ -1231,6 +1234,11 @@ class OmaTvMoteWorker:
             addr_key = str(getattr(cfg, "address", ""))
             if addr_key:
                 self.discovered[addr_key] = cfg
+            if self.active_config is not None and (
+                (active_addr and addr_key == active_addr)
+                or (active_ident and key == active_ident)
+            ):
+                self.active_config = cfg
 
         category_rank = {"apple_tv": 0, "homepod": 1, "mac": 2, "airplay": 3}
         devices = [
@@ -1423,6 +1431,24 @@ class OmaTvMoteWorker:
     async def cmd_refresh(self, req: Dict[str, Any]) -> Dict[str, Any]:
         if not self.atv:
             return {"connected": False}
+        # Refresh mDNS/Avahi name & config for the active host so renames (About -> Name) appear immediately
+        if self.active_config is not None:
+            addr = str(getattr(self.active_config, "address", "") or "")
+            if addr:
+                try:
+                    storage = await self.ensure_storage()
+                    avahi_map = await discover_avahi_devices(timeout=1.5)
+                    if addr in avahi_map:
+                        self.avahi_hints[addr] = avahi_map[addr]
+                    fresh = await pyatv.scan(self.loop, timeout=2, hosts=[addr], storage=storage)
+                    if fresh:
+                        self.active_config = fresh[0]
+                        self.discovered[addr] = fresh[0]
+                        ident = str(getattr(fresh[0], "identifier", "") or "")
+                        if ident:
+                            self.discovered[ident] = fresh[0]
+                except Exception:
+                    pass
         return await self._collect_state()
 
     def _require_connected(self) -> Any:

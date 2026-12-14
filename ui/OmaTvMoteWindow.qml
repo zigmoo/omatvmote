@@ -478,7 +478,25 @@ FloatingWindow {
     function applyStatePayload(data) {
         if (!data) return
         if (data.connected !== undefined) connected = !!data.connected
-        if (data.device !== undefined) activeDevice = data.device
+        if (data.device !== undefined) {
+            activeDevice = data.device
+            // Sync refreshed device metadata (e.g. updated Apple TV name) back into discoveredDevices
+            if (activeDevice && activeDevice.address && discoveredDevices && discoveredDevices.length > 0) {
+                var aAddr = String(activeDevice.address)
+                var updatedList = []
+                var changed = false
+                for (var di = 0; di < discoveredDevices.length; di++) {
+                    var item = discoveredDevices[di]
+                    if (item && String(item.address || "") === aAddr) {
+                        updatedList.push(activeDevice)
+                        changed = true
+                    } else {
+                        updatedList.push(item)
+                    }
+                }
+                if (changed) discoveredDevices = updatedList
+            }
+        }
         if (data.features) featuresMap = data.features
         if (data.playing) playingData = data.playing
         if (data.artwork !== undefined) artworkPath = String(data.artwork || "")
@@ -564,6 +582,25 @@ FloatingWindow {
                 readmeData = data
             } else if (cmd === "scan") {
                 discoveredDevices = data.devices || []
+                // Keep activeDevice name/metadata synced with freshly scanned LAN entries (e.g. after Apple TV rename)
+                if (activeDevice && activeDevice.address) {
+                    var curAddr = String(activeDevice.address)
+                    for (var si = 0; si < discoveredDevices.length; si++) {
+                        var scanned = discoveredDevices[si]
+                        if (scanned && String(scanned.address || "") === curAddr) {
+                            var merged = Object.assign({}, activeDevice, {
+                                name: scanned.name || activeDevice.name,
+                                services: scanned.services || activeDevice.services,
+                                specs: scanned.specs || activeDevice.specs,
+                                short_gen: scanned.short_gen || activeDevice.short_gen,
+                                os: scanned.os || activeDevice.os,
+                                version: scanned.version || activeDevice.version
+                            })
+                            activeDevice = merged
+                            break
+                        }
+                    }
+                }
                 var tvCount = discoveredDevices.filter(function(d) { return d && d.category === "apple_tv" }).length
                 statusMessage = tvCount > 0
                     ? ("Online: " + tvCount + " Apple TV" + (tvCount === 1 ? "" : "s")
@@ -712,7 +749,7 @@ FloatingWindow {
 
     function refreshDevice() {
         if (connected) sendWorkerCommand({ cmd: "refresh" })
-        else scanDevices()
+        scanDevices()
     }
 
     function sendRemoteAction(action, overrideInputAction) {
@@ -1575,6 +1612,7 @@ FloatingWindow {
                                 }
                                 Connections {
                                     target: deviceSelectorCombo.popup
+                                    function onOpened() { if (!window.scanning) window.scanDevices() }
                                     function onClosed() { Qt.callLater(window.refocusSurface) }
                                 }
 
