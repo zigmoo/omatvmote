@@ -187,13 +187,18 @@ def _collect_visible_hyprland_boxes() -> str:
     if not hyprctl_bin:
         return ""
     active_ws: set[int] = set()
+    mon_names: Dict[int, str] = {}
     try:
         mons = json.loads(
             subprocess.check_output([hyprctl_bin, "monitors", "-j"], timeout=2, stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
         )
         if isinstance(mons, list):
             for m in mons:
-                aw = m.get("activeWorkspace") if isinstance(m, dict) else None
+                if not isinstance(m, dict):
+                    continue
+                if m.get("id") is not None and m.get("name"):
+                    mon_names[int(m["id"])] = sanitize_text(m["name"], 32)
+                aw = m.get("activeWorkspace")
                 if isinstance(aw, dict) and aw.get("id") is not None:
                     active_ws.add(int(aw["id"]))
     except Exception:
@@ -210,10 +215,11 @@ def _collect_visible_hyprland_boxes() -> str:
                     continue
                 ws = c.get("workspace") or {}
                 ws_id = ws.get("id") if isinstance(ws, dict) else None
+                ws_name = sanitize_text(ws.get("name") if isinstance(ws, dict) else "", 16)
                 if active_ws and ws_id is not None and int(ws_id) not in active_ws:
                     continue
-                title = sanitize_text(c.get("title") or "", 64).replace("\n", " ").replace("\t", " ").strip()
-                cls = sanitize_text(c.get("class") or "", 40).replace("\n", " ").replace("\t", " ").strip()
+                title = sanitize_text(c.get("title") or "", 64).replace("\n", " ").replace("\t", " ").replace("|", "/").strip()
+                cls = sanitize_text(c.get("class") or "", 40).replace("\n", " ").replace("\t", " ").replace("|", "/").strip()
                 if title == "OmaTVMote" or cls.lower() == "omatvmote":
                     continue
                 at = c.get("at") or []
@@ -224,7 +230,9 @@ def _collect_visible_hyprland_boxes() -> str:
                 w, h = int(size[0]), int(size[1])
                 if w < 64 or h < 64:
                     continue
-                lbl = title or cls or f"{w}x{h}"
+                win_type = "Floating" if c.get("floating", False) else "Tile"
+                mon_name = mon_names.get(int(c.get("monitor")), "") if c.get("monitor") is not None else ""
+                lbl = f"{win_type}|{cls}|{title or cls}|{mon_name}|{ws_name}"
                 lines.append(f"{x},{y} {w}x{h} {lbl}")
     except Exception:
         pass
@@ -243,18 +251,31 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
         sources.append({
             "id": "slurp",
             "kind": "region",
+            "source_type": "Window / Region",
+            "source_name": "Click Window / Drag Region",
+            "app_class": "slurp",
+            "monitor": "",
+            "workspace": "",
+            "resolution": "Interactive",
             "target": "slurp",
-            "label": "Click Window / Drag Region (Direct GPU Capture)",
-            "detail": "Click any highlighted Hyprland window/tile (incl. WebcamTuner) or drag a custom region.",
+            "label": "Window / Region · Click any tile/window or drag a box",
+            "detail": "Direct GPU KMS capture — highlights every Hyprland tile & floating window (incl. WebcamTuner).",
         })
     sources.append({
         "id": "portal",
         "kind": "portal",
+        "source_type": "Portal",
+        "source_name": "Hyprland Portal Window",
+        "app_class": "xdg-desktop-portal",
+        "monitor": "",
+        "workspace": "",
+        "resolution": "Dynamic",
         "target": "portal",
-        "label": "Pick Hyprland Window (Portal — follows window)",
-        "detail": "Opens Hyprland's native window picker; tracks the window even if moved or covered.",
+        "label": "Portal · Pick Hyprland Window (follows window)",
+        "detail": "Opens Hyprland's native portal picker; tracks the window even if moved or covered.",
     })
 
+    mon_names: Dict[int, str] = {}
     if hyprctl_bin:
         try:
             mon_out = subprocess.check_output(
@@ -268,17 +289,26 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
                     name = sanitize_text(m.get("name") or "", 32).strip()
                     if not name or not re.match(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$", name):
                         continue
+                    if m.get("id") is not None:
+                        mon_names[int(m["id"])] = name
                     w = int(m.get("width") or 0)
                     h = int(m.get("height") or 0)
                     scale = float(m.get("scale") or 1.0) or 1.0
                     lw = int(round(w / scale))
                     lh = int(round(h / scale))
+                    res_str = f"{lw}×{lh}"
                     sources.append({
                         "id": f"monitor:{name}",
                         "kind": "monitor",
+                        "source_type": "Monitor",
+                        "source_name": name,
+                        "app_class": "display",
+                        "monitor": name,
+                        "workspace": "",
+                        "resolution": res_str,
                         "target": name,
-                        "label": f"Monitor: {name} ({lw}×{lh})",
-                        "detail": f"Full display capture ({w}×{h} @ {scale:.2g}x)",
+                        "label": f"Monitor · {name} · {res_str} ({w}×{h} @ {scale:.2g}x)",
+                        "detail": f"Full display {name} · logical {res_str} · native {w}×{h} @ {scale:.2g}x",
                     })
         except Exception:
             pass
@@ -307,19 +337,27 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
                     ws = c.get("workspace") or {}
                     ws_name = sanitize_text(ws.get("name") if isinstance(ws, dict) else "", 24)
                     addr = sanitize_text(c.get("address") or "", 32)
+                    win_type = "Floating" if c.get("floating", False) else "Tile"
+                    mon_name = mon_names.get(int(c.get("monitor")), "") if c.get("monitor") is not None else ""
                     region = f"{w}x{h}+{x}+{y}"
-                    short_title = title if len(title) <= 44 else (title[:41] + "...")
-                    prefix = f"[{ws_name}] " if ws_name else ""
-                    label = f"{prefix}{cls or 'Window'}: {short_title or region} ({w}×{h})"
+                    res_str = f"{w}×{h}"
+                    short_title = title if len(title) <= 38 else (title[:35] + "...")
+                    mon_part = f" · {mon_name}" if mon_name else ""
+                    ws_part = f" · WS {ws_name}" if ws_name else ""
+                    label = f"{win_type} · {short_title or cls or region} · {res_str}{mon_part}{ws_part}"
                     sources.append({
                         "id": f"window:{addr or region}",
                         "kind": "window",
-                        "target": region,
+                        "source_type": win_type,
+                        "source_name": title or cls or region,
                         "title": title,
                         "app_class": cls,
+                        "monitor": mon_name,
                         "workspace": ws_name,
+                        "resolution": res_str,
+                        "target": region,
                         "label": label,
-                        "detail": f"Region {region} (workspace {ws_name or '?'})",
+                        "detail": f"{win_type} · {cls or 'window'} · {res_str}{mon_part}{ws_part} · {region}",
                     })
         except Exception:
             pass
@@ -537,6 +575,12 @@ class AirPlayCastManager:
         self.active: bool = False
         self.target: str = ""
         self.label: str = ""
+        self.source_type: str = ""
+        self.source_name: str = ""
+        self.app_class: str = ""
+        self.monitor: str = ""
+        self.workspace: str = ""
+        self.resolution: str = ""
         self.fps: int = 30
         self.audio: bool = False
         self.port: int = DEFAULT_CAST_PORT
@@ -564,8 +608,15 @@ class AirPlayCastManager:
             "active": alive,
             "target": self.target if alive else "",
             "label": self.label if alive else "",
+            "source_type": self.source_type if alive else "",
+            "source_name": self.source_name if alive else "",
+            "app_class": self.app_class if alive else "",
+            "monitor": self.monitor if alive else "",
+            "workspace": self.workspace if alive else "",
+            "resolution": self.resolution if alive else "",
             "fps": self.fps,
             "audio": self.audio,
+            "codec": "H.264 HLS",
             "port": self.port,
             "stream_url": self.stream_url if alive else "",
             "http_hits": list(self._http_hits[-10:]) if alive else [],
@@ -644,6 +695,7 @@ class AirPlayCastManager:
         fps: int = 30,
         audio: bool = False,
         port: int = DEFAULT_CAST_PORT,
+        source_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         gsr_bin = shutil.which("gpu-screen-recorder")
         ffmpeg_bin = shutil.which("ffmpeg")
@@ -655,6 +707,13 @@ class AirPlayCastManager:
         valid_target = validate_cast_target(target)
         fps = 24 if fps <= 24 else (60 if fps >= 60 else 30)
         port = max(1024, min(65535, int(port or DEFAULT_CAST_PORT)))
+        meta = dict(source_meta or {})
+        src_type = sanitize_text(meta.get("source_type") or "", 32)
+        src_name = sanitize_text(meta.get("source_name") or "", 96)
+        src_class = sanitize_text(meta.get("app_class") or "", 48)
+        src_mon = sanitize_text(meta.get("monitor") or "", 32)
+        src_ws = sanitize_text(meta.get("workspace") or "", 24)
+        src_res = sanitize_text(meta.get("resolution") or "", 32)
 
         # Interactive click-window / drag-region picker via slurp with Hyprland window/tile boxes
         if valid_target == "slurp":
@@ -687,7 +746,7 @@ class AirPlayCastManager:
             raw_line = s_out.decode("utf-8", errors="replace").strip()
             parts = raw_line.split("\t", 1)
             raw_region = parts[0].strip()
-            picked_label = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ""
+            picked_meta = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ""
             m_reg = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", raw_region)
             if not m_reg:
                 raise RuntimeError(f"Invalid selection: {raw_region!r}")
@@ -696,7 +755,33 @@ class AirPlayCastManager:
             rx = int(m_reg.group(3))
             ry = int(m_reg.group(4))
             valid_target = f"{rw}x{rh}+{rx}+{ry}"
-            label = f"{picked_label} ({valid_target})" if picked_label else f"Region {valid_target}"
+            src_res = f"{rw}×{rh}"
+            if picked_meta and "|" in picked_meta:
+                mp = picked_meta.split("|")
+                src_type = sanitize_text(mp[0] if len(mp) > 0 else "Window", 32)
+                src_class = sanitize_text(mp[1] if len(mp) > 1 else "", 48)
+                src_name = sanitize_text(mp[2] if len(mp) > 2 else "", 96) or src_class or valid_target
+                src_mon = sanitize_text(mp[3] if len(mp) > 3 else "", 32)
+                src_ws = sanitize_text(mp[4] if len(mp) > 4 else "", 24)
+                label = f"{src_type} · {src_name} · {src_res}"
+            else:
+                src_type = "Custom Region"
+                src_name = picked_meta or f"Region {valid_target}"
+                label = f"{src_type} · {src_res} ({valid_target})"
+        else:
+            if not src_type:
+                if valid_target == "portal":
+                    src_type = "Portal"
+                elif re.match(r"^\d+x\d+\+", valid_target):
+                    src_type = "Window"
+                else:
+                    src_type = "Monitor"
+            if not src_name:
+                src_name = sanitize_text(label or valid_target, 96)
+            if not src_res:
+                m_dim = re.match(r"^(\d+)x(\d+)\+", valid_target)
+                if m_dim:
+                    src_res = f"{m_dim.group(1)}×{m_dim.group(2)}"
 
         await self.stop()
         self._clean_hls_dir()
@@ -817,6 +902,12 @@ class AirPlayCastManager:
         self.active = True
         self.target = valid_target
         self.label = sanitize_text(label or valid_target, 96)
+        self.source_type = src_type
+        self.source_name = src_name
+        self.app_class = src_class
+        self.monitor = src_mon
+        self.workspace = src_ws
+        self.resolution = src_res
         self.fps = fps
         self.audio = bool(audio)
         self.port = port
@@ -855,6 +946,12 @@ class AirPlayCastManager:
         self._clean_hls_dir()
         self.target = ""
         self.label = ""
+        self.source_type = ""
+        self.source_name = ""
+        self.app_class = ""
+        self.monitor = ""
+        self.workspace = ""
+        self.resolution = ""
         self.stream_url = ""
         return self.state()
 MAX_URL_LEN = 2048
@@ -2760,6 +2857,7 @@ class OmaTvMoteWorker:
             fps=fps,
             audio=audio,
             port=port,
+            source_meta=req.get("source_meta") if isinstance(req.get("source_meta"), dict) else None,
         )
 
         # pyatv's play_url() stays open for the entire playback duration; run it in the background

@@ -152,7 +152,14 @@ FloatingWindow {
     property bool castActive: false
     property bool castStarting: false
     property string castLabel: ""
+    property string castSourceType: ""
+    property string castSourceName: ""
+    property string castAppClass: ""
+    property string castMonitor: ""
+    property string castWorkspace: ""
+    property string castResolution: ""
     property string castStreamUrl: ""
+    property var castHttpHits: []
     property int castFps: 30
     property bool castIncludeAudio: false
 
@@ -591,9 +598,7 @@ FloatingWindow {
                     openLiveType(true)
                 }
             } else if (msg.event === "cast" && msg.cast) {
-                castActive = !!msg.cast.active
-                castLabel = String(msg.cast.label || "")
-                castStreamUrl = String(msg.cast.stream_url || "")
+                applyCastPayload(msg.cast)
             } else if (msg.event === "disconnected") {
                 connected = false
                 connecting = false
@@ -716,26 +721,19 @@ FloatingWindow {
                 castGsrAvailable = !!data.gsr_available
                 castFfmpegAvailable = !!data.ffmpeg_available
                 if (data.firewall) applyFirewallPayload(data.firewall)
-                if (data.cast) {
-                    castActive = !!data.cast.active
-                    castLabel = String(data.cast.label || "")
-                    castStreamUrl = String(data.cast.stream_url || "")
-                }
+                if (data.cast) applyCastPayload(data.cast)
             } else if (cmd === "firewall_status" || cmd === "firewall_auth" || cmd === "firewall_open" || cmd === "firewall_cancel") {
                 if (data.firewall) applyFirewallPayload(data.firewall)
                 if (cmd === "firewall_auth" && fwAuthorized)
                     statusMessage = "Authorized! Click 'Open LAN Port " + castPort + "' to allow AirPlay HLS from " + fwSubnet
                 else if (cmd === "firewall_open" && fwPortOpen)
-                    statusMessage = "Opened LAN TCP port " + castPort + " (" + fwSubnet + ") in UFW"
+                    statusMessage = "Opened LAN TCP+UDP port " + castPort + " (" + fwSubnet + ") in UFW"
                 else if (cmd === "firewall_cancel")
                     statusMessage = "Firewall authorization cancelled"
             } else if (cmd === "cast_start" || cmd === "cast_stop" || cmd === "cast_status") {
-                var cs = data.cast || {}
-                castActive = !!cs.active
-                castLabel = String(cs.label || "")
-                castStreamUrl = String(cs.stream_url || "")
+                applyCastPayload(data.cast || {})
                 if (cmd === "cast_start" && castActive)
-                    statusMessage = "Casting to " + (deviceName || "Apple TV") + ": " + castLabel
+                    statusMessage = "Casting to " + (deviceName || "Apple TV") + ": " + (castSourceName || castLabel)
                 else if (cmd === "cast_stop")
                     statusMessage = "Stopped AirPlay window cast"
             } else if (cmd === "pair_begin") {
@@ -995,7 +993,21 @@ FloatingWindow {
         sendWorkerCommand({ cmd: "cast_sources", port: castPort })
     }
 
-    function startCast(target, label) {
+    function applyCastPayload(cs) {
+        if (!cs) return
+        castActive = !!cs.active
+        castLabel = String(cs.label || "")
+        castSourceType = String(cs.source_type || "")
+        castSourceName = String(cs.source_name || "")
+        castAppClass = String(cs.app_class || "")
+        castMonitor = String(cs.monitor || "")
+        castWorkspace = String(cs.workspace || "")
+        castResolution = String(cs.resolution || "")
+        castStreamUrl = String(cs.stream_url || "")
+        castHttpHits = cs.http_hits || []
+    }
+
+    function startCast(target, label, sourceMeta) {
         refocusSurface()
         if (!connected) {
             errorMessage = "Connect to an Apple TV first"
@@ -1013,7 +1025,8 @@ FloatingWindow {
             label: String(label || target || "Hyprland Window"),
             fps: castFps,
             audio: castIncludeAudio,
-            port: castPort
+            port: castPort,
+            source_meta: sourceMeta || ({})
         })
     }
 
@@ -4043,7 +4056,62 @@ FloatingWindow {
                                                 var idx = castSourceCombo.currentIndex
                                                 if (idx < 0 || idx >= window.castSources.length) idx = 0
                                                 var src = window.castSources[idx]
-                                                if (src) window.startCast(src.target, src.label)
+                                                if (src) window.startCast(src.target, src.label, src)
+                                            }
+                                        }
+                                    }
+
+                                    // Selected Source System Indicator Strip (Type · Name · App · Resolution · Monitor · WS)
+                                    Rectangle {
+                                        id: selMetaRect
+                                        objectName: "selectedCastSourceMeta"
+                                        Layout.fillWidth: true
+                                        readonly property var selSrc: (castSourceCombo.currentIndex >= 0 && castSourceCombo.currentIndex < window.castSources.length)
+                                            ? window.castSources[castSourceCombo.currentIndex]
+                                            : null
+                                        visible: !window.castActive && selSrc !== null
+                                        implicitHeight: selSrcRow.implicitHeight + 10
+                                        radius: 6
+                                        color: window.surfaceRaised
+                                        border.color: Qt.alpha(window.surfaceBorder, 0.7)
+
+                                        RowLayout {
+                                            id: selSrcRow
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 8; anchors.rightMargin: 8
+                                            anchors.topMargin: 5; anchors.bottomMargin: 5
+                                            spacing: 6
+
+                                            Rectangle {
+                                                implicitWidth: selTypeLbl.implicitWidth + 10
+                                                implicitHeight: 18; radius: 4
+                                                color: Qt.alpha(window.themeAccent, 0.18)
+                                                border.color: Qt.alpha(window.themeAccent, 0.45)
+                                                PlainText {
+                                                    id: selTypeLbl
+                                                    anchors.centerIn: parent
+                                                    text: selMetaRect.selSrc ? String(selMetaRect.selSrc.source_type || "Source") : ""
+                                                    color: window.themeAccent
+                                                    font.pixelSize: 9; font.bold: true
+                                                }
+                                            }
+                                            PlainText {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                color: window.themeForeground
+                                                font.pixelSize: 10
+                                                text: {
+                                                    var s = selMetaRect.selSrc
+                                                    if (!s) return ""
+                                                    var parts = []
+                                                    if (s.source_name) parts.push(String(s.source_name))
+                                                    if (s.app_class && s.app_class !== s.source_name && s.app_class !== "display")
+                                                        parts.push("[" + String(s.app_class) + "]")
+                                                    if (s.resolution) parts.push(String(s.resolution))
+                                                    if (s.monitor) parts.push(String(s.monitor))
+                                                    if (s.workspace) parts.push("WS " + String(s.workspace))
+                                                    return parts.join(" · ")
+                                                }
                                             }
                                         }
                                     }
@@ -4080,26 +4148,79 @@ FloatingWindow {
                                         }
                                     }
 
-                                    // Active cast URL bar
-                                    RowLayout {
+                                    // Active Cast System Indicator Banner (Type · Window/Tile Name · Resolution · Monitor · FPS · URL)
+                                    Rectangle {
+                                        objectName: "activeCastMetaCard"
                                         Layout.fillWidth: true
                                         visible: window.castActive && window.castStreamUrl.length > 0
-                                        spacing: 6
+                                        implicitHeight: activeCastCol.implicitHeight + 14
+                                        radius: 8
+                                        color: Qt.alpha("#22c55e", 0.10)
+                                        border.color: Qt.alpha("#22c55e", 0.50)
 
-                                        CopyButton {
-                                            textToCopy: window.castStreamUrl
-                                            tooltipText: "Copy local HLS stream URL"
-                                            iconSize: 12
-                                            fillColor: "transparent"; hoverColor: window.surfaceHover
-                                            accentColor: window.themeAccent; textColor: window.themeAccent
-                                            onCopiedDone: window.refocusSurface()
-                                        }
-                                        PlainText {
-                                            Layout.fillWidth: true
-                                            text: "Streaming " + window.castLabel + " → " + window.castStreamUrl
-                                            color: window.themeAccent
-                                            font.pixelSize: 10
-                                            elide: Text.ElideMiddle
+                                        ColumnLayout {
+                                            id: activeCastCol
+                                            anchors.fill: parent
+                                            anchors.margins: 7
+                                            spacing: 4
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                Rectangle {
+                                                    implicitWidth: liveTypeBadge.implicitWidth + 10
+                                                    implicitHeight: 18; radius: 4
+                                                    color: Qt.alpha("#22c55e", 0.22)
+                                                    border.color: "#22c55e"
+                                                    PlainText {
+                                                        id: liveTypeBadge
+                                                        anchors.centerIn: parent
+                                                        text: window.castSourceType || "Live"
+                                                        color: "#22c55e"
+                                                        font.pixelSize: 9; font.bold: true
+                                                    }
+                                                }
+                                                PlainText {
+                                                    Layout.fillWidth: true
+                                                    text: window.castSourceName || window.castLabel
+                                                    color: window.themeForeground
+                                                    font.pixelSize: 11; font.bold: true
+                                                    elide: Text.ElideRight
+                                                }
+                                                PlainText {
+                                                    text: [
+                                                        window.castResolution,
+                                                        window.castFps + " fps",
+                                                        window.castIncludeAudio ? "Audio ON" : "Audio OFF",
+                                                        window.castMonitor,
+                                                        window.castWorkspace ? ("WS " + window.castWorkspace) : ""
+                                                    ].filter(function(x) { return x && x.length > 0 }).join(" · ")
+                                                    color: window.themeAccent
+                                                    font.pixelSize: 10
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                CopyButton {
+                                                    textToCopy: window.castStreamUrl
+                                                    tooltipText: "Copy local HLS stream URL"
+                                                    iconSize: 12
+                                                    fillColor: "transparent"; hoverColor: window.surfaceHover
+                                                    accentColor: window.themeAccent; textColor: window.themeAccent
+                                                    onCopiedDone: window.refocusSurface()
+                                                }
+                                                PlainText {
+                                                    Layout.fillWidth: true
+                                                    text: (window.castAppClass ? ("[" + window.castAppClass + "] · ") : "") + "H.264 HLS → " + window.castStreamUrl
+                                                    color: window.themeMuted
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideMiddle
+                                                }
+                                            }
                                         }
                                     }
 
