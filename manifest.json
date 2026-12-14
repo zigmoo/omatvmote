@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "author": "Jason Benjamin Ziegler Sr",
   "license": "Apache-2.0",
+  "dilTaskId": "DIL-A3731",
   "description": "Floating Apple TV remote control surface powered by pyatv: D-pad & touchpad gestures, playback & seek, volume & AirPlay output devices, power, apps & user accounts, virtual keyboard, AirPlay URL/file streaming, live Now Playing with artwork, and interactive pairing.",
   "kinds": [
     "bar-widget",

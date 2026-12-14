@@ -62,9 +62,12 @@ ScrollView {
     }
 
     function authorRows() {
+        var taskId = val(aboutData ? aboutData.dil_task_id : "DIL-A3731", "DIL-A3731")
+        var taskUrl = aboutData && aboutData.dil_task_url ? String(aboutData.dil_task_url) : ""
         return [
             { k: "Author", v: val(aboutData ? aboutData.author : "Jason Benjamin Ziegler Sr") },
             { k: "License", v: val(aboutData ? aboutData.license : "Apache-2.0") },
+            { k: "DIL Task ID", v: taskUrl ? (taskId + "  (" + taskUrl + ")") : taskId },
             { k: "Project", v: "MooLab · Omarchy Shell Plugin Ecosystem (DIL)" },
             { k: "Active Symlink", v: "~/.config/omarchy/plugins/moo.omatvmote" }
         ]
@@ -199,6 +202,20 @@ ScrollView {
                                     font.pixelSize: 10
                                 }
                             }
+                            Rectangle {
+                                radius: 4
+                                color: Qt.alpha(aboutScroll.themeWarning, 0.16)
+                                border.color: Qt.alpha(aboutScroll.themeWarning, 0.45)
+                                implicitWidth: taskBadge.implicitWidth + 10
+                                implicitHeight: taskBadge.implicitHeight + 4
+                                PlainText {
+                                    id: taskBadge
+                                    anchors.centerIn: parent
+                                    text: aboutScroll.val(aboutScroll.aboutData ? aboutScroll.aboutData.dil_task_id : "DIL-A3731", "DIL-A3731")
+                                    color: aboutScroll.themeWarning
+                                    font.pixelSize: 10; font.bold: true
+                                }
+                            }
                         }
 
                         PlainText {
@@ -268,10 +285,23 @@ ScrollView {
                 anchors.margins: 10
                 spacing: 6
 
-                PlainText {
-                    text: "Author & Licensing"
-                    color: aboutScroll.themeAccent
-                    font.pixelSize: 12; font.bold: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    PlainText {
+                        text: "Author & Licensing"
+                        color: aboutScroll.themeAccent
+                        font.pixelSize: 12; font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
+                    RemoteButton {
+                        visible: aboutScroll.aboutData && aboutScroll.aboutData.dil_task_url && String(aboutScroll.aboutData.dil_task_url).length > 0
+                        iconText: "󰌷"
+                        labelText: "Open " + aboutScroll.val(aboutScroll.aboutData ? aboutScroll.aboutData.dil_task_id : "DIL-A3731", "DIL-A3731") + " in Revelator"
+                        implicitHeight: 26; iconSize: 12; labelSize: 10
+                        fillColor: aboutScroll.surfaceRaised; hoverColor: aboutScroll.surfaceHover
+                        accentColor: aboutScroll.themeAccent; textColor: aboutScroll.themeForeground; borderColor: aboutScroll.surfaceBorder
+                        onTriggered: Qt.openUrlExternally(String(aboutScroll.aboutData.dil_task_url))
+                    }
                 }
                 AboutKeyValueTable { rows: aboutScroll.authorRows() }
             }

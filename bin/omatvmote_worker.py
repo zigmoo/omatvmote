@@ -640,12 +640,23 @@ def collect_about_info(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
             "version": ver_str,
         })
 
+    dil_task_id = sanitize_text(manifest.get("dilTaskId") or "DIL-A3731", 64)
+    dil_task_url = ""
+    url_tool_bin = shutil.which("url_tool")
+    if url_tool_bin and dil_task_id:
+        raw_url = _run_cmd_short([url_tool_bin, "ticket", dil_task_id]) or ""
+        m = re.search(r"(https://[^\s)\]]+)", raw_url)
+        if m:
+            dil_task_url = m.group(1)
+
     return {
         "name": sanitize_text(manifest.get("name", "OmaTVMote"), 128),
         "id": sanitize_text(manifest.get("id", "moo.omatvmote"), 128),
         "version": sanitize_text(manifest.get("version", "0.1.0"), 64),
         "author": sanitize_text(manifest.get("author", "Jason Benjamin Ziegler Sr"), 128),
         "license": sanitize_text(manifest.get("license", "Apache-2.0"), 64),
+        "dil_task_id": dil_task_id,
+        "dil_task_url": dil_task_url,
         "description": sanitize_text(manifest.get("description", ""), 512),
         "plugin_path": str(root),
         "python_version": platform.python_version(),
@@ -1623,6 +1634,20 @@ class OmaTvMoteWorker:
         await self._close_pairing()
         return {"cancelled": True}
 
+    async def cmd_forget_device(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        storage = await self.ensure_storage()
+        cfg = self.active_config
+        if cfg is None or (req.get("address") and str(getattr(cfg, "address", "")) != str(req.get("address"))):
+            cfg = await self._resolve_config(req)
+        settings = await storage.get_settings(cfg)
+        removed = bool(await storage.remove_settings(settings))
+        await storage.save()
+        addr = sanitize_text(getattr(cfg, "address", ""), 128)
+        name = sanitize_text(getattr(cfg, "name", ""), 128)
+        if self.active_config is not None and str(getattr(self.active_config, "address", "")) == addr:
+            await self._close_active()
+        return {"removed": removed, "address": addr, "name": name}
+
     async def dispatch(self, req: Dict[str, Any]) -> Dict[str, Any]:
         req_id = req.get("id")
         cmd = sanitize_text(req.get("cmd") or "", 64).strip().lower()
@@ -1644,6 +1669,7 @@ class OmaTvMoteWorker:
             "pair_begin": self.cmd_pair_begin,
             "pair_finish": self.cmd_pair_finish,
             "pair_cancel": self.cmd_pair_cancel,
+            "forget_device": self.cmd_forget_device,
         }
         handler = handlers.get(cmd)
         if handler is None:

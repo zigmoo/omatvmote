@@ -583,6 +583,15 @@ FloatingWindow {
                 pairingActive = false
                 pairingGeneratedPin = ""
                 statusMessage = "Pairing cancelled"
+            } else if (cmd === "forget_device") {
+                connected = false
+                activeDevice = null
+                featuresMap = ({})
+                artworkPath = ""
+                statusMessage = data.removed
+                    ? ("Forgot pairing for " + (data.name || data.address || "device"))
+                    : ("No stored pairing found for " + (data.name || data.address || "device"))
+                scanDevices()
             }
         }
     }
@@ -783,6 +792,36 @@ FloatingWindow {
 
     function cancelPairing() {
         sendWorkerCommand({ cmd: "pair_cancel" })
+    }
+
+    function forgetSelectedDevice() {
+        var target = deviceAddress || prefs.lastAddress || ""
+        if (!target) {
+            errorMessage = "No Apple TV selected to forget"
+            return
+        }
+        sendWorkerCommand({ cmd: "forget_device", address: target })
+    }
+
+    function resetPluginDefaults() {
+        prefs.windowWidth = 820
+        prefs.windowHeight = 640
+        prefs.interfaceScalePercent = 100
+        prefs.skipSeconds = 15
+        prefs.savedHostsJson = "[]"
+        prefs.lastAddress = ""
+        prefs.autoConnectOnOpen = true
+        expandedWidth = 820
+        expandedHeight = 640
+        deviceCategoryFilter = "all"
+        keyboardRemoteMode = true
+        padMode = "dpad"
+        inputActionMode = "SingleTap"
+        errorMessage = ""
+        statusMessage = "OmaTVMote reset to factory defaults"
+        if (connected) disconnectDevice()
+        scanDevices()
+        resizePalette.restart()
     }
 
     // ---- Window Lifecycle (matches moo.keychron / WebcamTuner pattern)
@@ -3558,6 +3597,8 @@ FloatingWindow {
                         onFinishPairingRequested: function(pin) { window.finishPairing(pin) }
                         onCancelPairingRequested: window.cancelPairing()
                         onOpenControlsRequested: function(subTab) { window.selectSection(subTab) }
+                        onForgetDeviceRequested: window.forgetSelectedDevice()
+                        onResetPluginDefaultsRequested: window.resetPluginDefaults()
                         onRefocusRequested: window.refocusSurface()
                     }
 

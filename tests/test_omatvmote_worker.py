@@ -333,12 +333,17 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertIn("Repository & Commit Information", about_src)
         self.assertIn("Number of Commits", about_src)
         self.assertIn("Current Commit", about_src)
+        self.assertIn("DIL Task ID", about_src)
         self.assertIn("Runtime & Dependencies", about_src)
+        self.assertIn("Apple TV Factory Reset Assistant", cfg_src)
+        self.assertIn("Reset to Factory Defaults", cfg_src)
+        self.assertIn("Forget Pairing", cfg_src)
 
     def test_collect_about_info_returns_manifest_and_dependencies(self) -> None:
         info = worker_mod.collect_about_info(PLUGIN_ROOT)
         self.assertEqual(info["id"], "moo.omatvmote")
         self.assertEqual(info["author"], "Jason Benjamin Ziegler Sr")
+        self.assertEqual(info["dil_task_id"], "DIL-A3731")
         self.assertIn("git", info)
         self.assertGreater(len(info["python_dependencies"]), 0)
         self.assertGreater(len(info["system_dependencies"]), 0)

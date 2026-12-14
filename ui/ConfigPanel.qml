@@ -22,6 +22,8 @@ ScrollView {
 
     // Generation override: "auto" | "legacy" | "tvos_hd" | "tvos_4k"
     property string guideMode: "auto"
+    property bool confirmForgetArmed: false
+    property bool confirmResetDefaultsArmed: false
 
     property color themeBackground: "#171c24"
     property color themeForeground: "#e9ecef"
@@ -43,6 +45,8 @@ ScrollView {
     signal finishPairingRequested(string pin)
     signal cancelPairingRequested()
     signal openControlsRequested(string subTab)
+    signal forgetDeviceRequested()
+    signal resetPluginDefaultsRequested()
     signal refocusRequested()
 
     readonly property var specs: activeDevice && activeDevice.specs ? activeDevice.specs : null
@@ -751,6 +755,311 @@ ScrollView {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // =============================================================
+        // 3) GUIDED APPLE TV FACTORY RESET (GENERATION-AWARE)
+        // =============================================================
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: factoryCol.implicitHeight + 20
+            radius: 10
+            color: configScroll.surfaceBase
+            border.color: Qt.alpha(configScroll.themeUrgent, 0.35)
+
+            ColumnLayout {
+                id: factoryCol
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    PlainText {
+                        text: "󰑐"
+                        color: configScroll.themeUrgent
+                        font.pixelSize: 15
+                    }
+                    PlainText {
+                        Layout.fillWidth: true
+                        text: "Apple TV Factory Reset Assistant"
+                        color: configScroll.themeForeground
+                        font.pixelSize: 13; font.bold: true
+                    }
+                    Rectangle {
+                        radius: 4
+                        color: Qt.alpha(configScroll.themeUrgent, 0.16)
+                        border.color: Qt.alpha(configScroll.themeUrgent, 0.45)
+                        implicitWidth: rstTag.implicitWidth + 10
+                        implicitHeight: rstTag.implicitHeight + 4
+                        PlainText {
+                            id: rstTag
+                            anchors.centerIn: parent
+                            text: configScroll.isLegacyGuide ? "Gen 2 / 3 Legacy" : "tvOS (HD / 4K)"
+                            color: configScroll.themeUrgent
+                            font.pixelSize: 9; font.bold: true
+                        }
+                    }
+                }
+
+                PlainText {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Qt.alpha(configScroll.themeForeground, 0.78)
+                    font.pixelSize: 11
+                    text: "Apple does not expose a network wipe/reset API over AirPlay, DMAP, or Companion — factory resets must be confirmed on the TV screen."
+                }
+
+                // Legacy Gen 2/3 Factory Reset path
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: configScroll.isLegacyGuide
+                    implicitHeight: legacyResetCol.implicitHeight + 14
+                    radius: 8
+                    color: configScroll.surfaceRaised
+                    border.color: configScroll.surfaceBorder
+
+                    ColumnLayout {
+                        id: legacyResetCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+
+                        PlainText {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: configScroll.themeForeground
+                            font.pixelSize: 11
+                            text: "1. Open Settings → General → Reset on your Apple TV.\n"
+                                + "2. Choose one:\n"
+                                + "   • Reset All Settings — fast local wipe back to factory defaults (keeps current ATV SW).\n"
+                                + "   • Restore — erases everything and downloads the latest firmware over the internet.\n"
+                                + "3. Confirm on-screen and keep power connected until the Apple TV reboots."
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            RemoteButton {
+                                labelText: "Top Menu"
+                                implicitHeight: 28; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.sendRemoteRequested("top_menu")
+                            }
+                            RemoteButton {
+                                iconText: "󰍜"; labelText: "Menu"
+                                implicitHeight: 28; iconSize: 12; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.sendRemoteRequested("menu")
+                            }
+                            RemoteButton {
+                                labelText: "OK"
+                                implicitHeight: 28; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.sendRemoteRequested("select")
+                            }
+                            Item { Layout.fillWidth: true }
+                            RemoteButton {
+                                labelText: "Open D-Pad"
+                                implicitHeight: 28; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.openControlsRequested("remote")
+                            }
+                        }
+                    }
+                }
+
+                // Modern tvOS HD / 4K Factory Reset path
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: !configScroll.isLegacyGuide
+                    implicitHeight: tvosResetCol.implicitHeight + 14
+                    radius: 8
+                    color: configScroll.surfaceRaised
+                    border.color: configScroll.surfaceBorder
+
+                    ColumnLayout {
+                        id: tvosResetCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+
+                        PlainText {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: configScroll.themeForeground
+                            font.pixelSize: 11
+                            text: "1. Open Settings → System → Reset on your Apple TV (or click Open TV Settings below).\n"
+                                + "2. Choose one:\n"
+                                + "   • Reset — fast local wipe back to factory defaults (no internet required).\n"
+                                + "   • Reset and Update — wipes all data and installs the latest tvOS.\n"
+                                + "3. Confirm on-screen and keep power connected until setup finishes."
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            RemoteButton {
+                                iconText: "󰒓"; labelText: "Open TV Settings"
+                                featureSupported: configScroll.launchAppSupported
+                                implicitHeight: 28; iconSize: 12; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.launchAppRequested("com.apple.TVSettings")
+                            }
+                            RemoteButton {
+                                iconText: "󰋜"; labelText: "Home"
+                                implicitHeight: 28; iconSize: 12; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.sendRemoteRequested("home")
+                            }
+                            Item { Layout.fillWidth: true }
+                            RemoteButton {
+                                labelText: "Open D-Pad"
+                                implicitHeight: 28; labelSize: 11
+                                fillColor: configScroll.surfaceBase; hoverColor: configScroll.surfaceHover
+                                accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                                onTriggered: configScroll.openControlsRequested("remote")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =============================================================
+        // 4) RESET OMATVMOTE DEFAULTS & FORGET DEVICE PAIRING
+        // =============================================================
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: localResetCol.implicitHeight + 20
+            radius: 10
+            color: configScroll.surfaceBase
+            border.color: configScroll.surfaceBorder
+
+            ColumnLayout {
+                id: localResetCol
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 8
+
+                PlainText {
+                    text: "OmaTVMote & Local Pairing Reset"
+                    color: configScroll.themeForeground
+                    font.pixelSize: 13; font.bold: true
+                }
+
+                PlainText {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Qt.alpha(configScroll.themeForeground, 0.74)
+                    font.pixelSize: 11
+                    text: "Clear stored pairing credentials for the selected Apple TV from ~/.pyatv.conf, or reset OmaTVMote's own saved hosts, window geometry, and UI preferences back to factory defaults."
+                }
+
+                // Forget selected device pairing row
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    PlainText {
+                        Layout.fillWidth: true
+                        text: configScroll.activeDevice
+                            ? ("Forget pairing for " + String(configScroll.activeDevice.name || configScroll.activeDevice.address) + " (~/.pyatv.conf)")
+                            : "Forget selected device pairing (~/.pyatv.conf)"
+                        color: configScroll.themeForeground
+                        font.pixelSize: 11
+                    }
+
+                    RemoteButton {
+                        visible: !configScroll.confirmForgetArmed
+                        labelText: "Forget Pairing"
+                        featureSupported: configScroll.activeDevice !== null
+                        implicitHeight: 28; labelSize: 11
+                        fillColor: configScroll.surfaceRaised; hoverColor: configScroll.surfaceHover
+                        accentColor: configScroll.themeWarning; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                        onTriggered: {
+                            if (configScroll.activeDevice) configScroll.confirmForgetArmed = true
+                            configScroll.refocusRequested()
+                        }
+                    }
+
+                    RemoteButton {
+                        visible: configScroll.confirmForgetArmed
+                        labelText: "Confirm Forget"
+                        emphasized: true
+                        implicitHeight: 28; labelSize: 11
+                        fillColor: configScroll.themeUrgent; hoverColor: configScroll.surfaceHover
+                        accentColor: configScroll.themeUrgent; textColor: configScroll.themeForeground; borderColor: configScroll.themeUrgent
+                        onTriggered: {
+                            configScroll.confirmForgetArmed = false
+                            configScroll.forgetDeviceRequested()
+                            configScroll.refocusRequested()
+                        }
+                    }
+
+                    RemoteButton {
+                        visible: configScroll.confirmForgetArmed
+                        labelText: "Cancel"
+                        implicitHeight: 28; labelSize: 11
+                        fillColor: configScroll.surfaceRaised; hoverColor: configScroll.surfaceHover
+                        accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                        onTriggered: { configScroll.confirmForgetArmed = false; configScroll.refocusRequested() }
+                    }
+                }
+
+                // Reset OmaTVMote UI & saved hosts to factory defaults
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    PlainText {
+                        Layout.fillWidth: true
+                        text: "Reset OmaTVMote to factory defaults (saved hosts, zoom, skip interval, window size)"
+                        color: configScroll.themeForeground
+                        font.pixelSize: 11
+                    }
+
+                    RemoteButton {
+                        visible: !configScroll.confirmResetDefaultsArmed
+                        labelText: "Reset to Factory Defaults"
+                        implicitHeight: 28; labelSize: 11
+                        fillColor: configScroll.surfaceRaised; hoverColor: configScroll.surfaceHover
+                        accentColor: configScroll.themeUrgent; textColor: configScroll.themeUrgent; borderColor: Qt.alpha(configScroll.themeUrgent, 0.5)
+                        onTriggered: { configScroll.confirmResetDefaultsArmed = true; configScroll.refocusRequested() }
+                    }
+
+                    RemoteButton {
+                        visible: configScroll.confirmResetDefaultsArmed
+                        labelText: "Confirm Reset"
+                        emphasized: true
+                        implicitHeight: 28; labelSize: 11
+                        fillColor: configScroll.themeUrgent; hoverColor: configScroll.surfaceHover
+                        accentColor: configScroll.themeUrgent; textColor: configScroll.themeForeground; borderColor: configScroll.themeUrgent
+                        onTriggered: {
+                            configScroll.confirmResetDefaultsArmed = false
+                            configScroll.resetPluginDefaultsRequested()
+                            configScroll.refocusRequested()
+                        }
+                    }
+
+                    RemoteButton {
+                        visible: configScroll.confirmResetDefaultsArmed
+                        labelText: "Cancel"
+                        implicitHeight: 28; labelSize: 11
+                        fillColor: configScroll.surfaceRaised; hoverColor: configScroll.surfaceHover
+                        accentColor: configScroll.themeAccent; textColor: configScroll.themeForeground; borderColor: configScroll.surfaceBorder
+                        onTriggered: { configScroll.confirmResetDefaultsArmed = false; configScroll.refocusRequested() }
                     }
                 }
             }
