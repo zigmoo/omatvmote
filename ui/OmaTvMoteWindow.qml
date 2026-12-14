@@ -2259,7 +2259,7 @@ FloatingWindow {
                                             anchors.leftMargin: 8; anchors.rightMargin: 8
                                             PlainText {
                                                 text: window.isModernTvOsDevice
-                                                    ? "󰠹  Siri Remote · tvOS (Companion)"
+                                                    ? "󰻅  Siri Remote · tvOS (Companion)"
                                                     : "󰑔  Apple Remote · Gen 2/3 (DMAP)"
                                                 color: window.isModernTvOsDevice ? window.themeAccent : Qt.alpha(window.themeForeground, 0.82)
                                                 font.pixelSize: 10; font.bold: true
@@ -2282,21 +2282,21 @@ FloatingWindow {
 
                                         RemoteButton {
                                             Layout.fillWidth: true
-                                            iconText: "󰑔"
+                                            iconText: "󰸶"
                                             labelText: window.t("remote.dpad")
                                             active: window.padMode === "dpad"
-                                            implicitHeight: 28; iconSize: 13; labelSize: 11
+                                            implicitHeight: 28; iconSize: 14; labelSize: 11
                                             fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
                                             onTriggered: window.padMode = "dpad"
                                         }
                                         RemoteButton {
                                             Layout.fillWidth: true
-                                            iconText: "󰟋"
+                                            iconText: "󰵶"
                                             labelText: window.t("remote.touchpad")
                                             active: window.padMode === "touchpad"
                                             featureSupported: window.isFeatureSupported("Swipe") || window.isFeatureSupported("Click")
-                                            implicitHeight: 28; iconSize: 13; labelSize: 11
+                                            implicitHeight: 28; iconSize: 14; labelSize: 11
                                             fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
                                             onTriggered: window.padMode = "touchpad"
@@ -2334,8 +2334,8 @@ FloatingWindow {
                                             anchors.top: parent.top
                                             anchors.topMargin: 20
                                             width: 66; height: 48
-                                            labelText: "▲"
-                                            labelSize: 16
+                                            labelText: window.isModernTvOsDevice ? "󰅃" : "▲"
+                                            labelSize: window.isModernTvOsDevice ? 22 : 16
                                             highlighted: window.flashAction === "up"
                                             featureSupported: window.isFeatureSupported("Up")
                                             fillColor: "transparent"; hoverColor: window.surfaceHover
@@ -2350,8 +2350,8 @@ FloatingWindow {
                                             anchors.bottom: parent.bottom
                                             anchors.bottomMargin: 20
                                             width: 66; height: 48
-                                            labelText: "▼"
-                                            labelSize: 16
+                                            labelText: window.isModernTvOsDevice ? "󰅀" : "▼"
+                                            labelSize: window.isModernTvOsDevice ? 22 : 16
                                             highlighted: window.flashAction === "down"
                                             featureSupported: window.isFeatureSupported("Down")
                                             fillColor: "transparent"; hoverColor: window.surfaceHover
@@ -2366,8 +2366,8 @@ FloatingWindow {
                                             anchors.left: parent.left
                                             anchors.leftMargin: 46
                                             width: 48; height: 66
-                                            labelText: "◀"
-                                            labelSize: 16
+                                            labelText: window.isModernTvOsDevice ? "󰅁" : "◀"
+                                            labelSize: window.isModernTvOsDevice ? 22 : 16
                                             highlighted: window.flashAction === "left"
                                             featureSupported: window.isFeatureSupported("Left")
                                             fillColor: "transparent"; hoverColor: window.surfaceHover
@@ -2382,8 +2382,8 @@ FloatingWindow {
                                             anchors.right: parent.right
                                             anchors.rightMargin: 46
                                             width: 48; height: 66
-                                            labelText: "▶"
-                                            labelSize: 16
+                                            labelText: window.isModernTvOsDevice ? "󰅂" : "▶"
+                                            labelSize: window.isModernTvOsDevice ? 22 : 16
                                             highlighted: window.flashAction === "right"
                                             featureSupported: window.isFeatureSupported("Right")
                                             fillColor: "transparent"; hoverColor: window.surfaceHover
@@ -2547,7 +2547,8 @@ FloatingWindow {
 
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰍜"; labelText: "Back / Menu"
+                                        iconText: "󰅁"; labelText: "Back / Menu"
+                                        iconSize: 17
                                         highlighted: window.flashAction === "menu"
                                         featureSupported: window.isFeatureSupported("Menu")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
@@ -2557,7 +2558,8 @@ FloatingWindow {
                                     }
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰠹"; labelText: "TV / Home"
+                                        iconText: "󰔂"; labelText: "TV / Home"
+                                        iconSize: 15
                                         highlighted: window.flashAction === "home"
                                         featureSupported: window.isFeatureSupported("Home")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
@@ -2567,7 +2569,8 @@ FloatingWindow {
                                     }
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰘮"; labelText: window.t("remote.controlCenter")
+                                        iconText: "󱕂"; labelText: window.t("remote.controlCenter")
+                                        iconSize: 15
                                         highlighted: window.flashAction === "control_center"
                                         featureSupported: window.isFeatureSupported("ControlCenter") || window.isFeatureSupported("HomeHold")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
@@ -2577,6 +2580,7 @@ FloatingWindow {
                                     RemoteButton {
                                         Layout.fillWidth: true
                                         iconText: "󰐥"
+                                        iconSize: 15
                                         labelText: window.powerState === "On" ? "Sleep TV" : "Wake TV"
                                         featureSupported: window.isFeatureSupported("TurnOn") || window.isFeatureSupported("TurnOff")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
@@ -2593,8 +2597,8 @@ FloatingWindow {
 
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰀻"; labelText: "Switcher"
-                                        implicitHeight: 30; iconSize: 12; labelSize: 10
+                                        iconText: "󱒆"; labelText: "Switcher"
+                                        implicitHeight: 30; iconSize: 14; labelSize: 10
                                         featureSupported: window.isFeatureSupported("Home")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
@@ -2603,7 +2607,7 @@ FloatingWindow {
                                     RemoteButton {
                                         Layout.fillWidth: true
                                         iconText: "󰔃"; labelText: window.t("remote.guide")
-                                        implicitHeight: 30; iconSize: 12; labelSize: 10
+                                        implicitHeight: 30; iconSize: 14; labelSize: 10
                                         featureSupported: window.isFeatureSupported("Guide")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
@@ -2611,8 +2615,8 @@ FloatingWindow {
                                     }
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰒲"; labelText: window.t("remote.screensaver")
-                                        implicitHeight: 30; iconSize: 12; labelSize: 10
+                                        iconText: "󰸉"; labelText: window.t("remote.screensaver")
+                                        implicitHeight: 30; iconSize: 13; labelSize: 10
                                         featureSupported: window.isFeatureSupported("Screensaver")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
@@ -2706,7 +2710,9 @@ FloatingWindow {
                                             }
                                             RemoteButton {
                                                 Layout.fillWidth: true
-                                                iconText: "󰑟"; labelText: "-" + prefs.skipSeconds
+                                                iconText: prefs.skipSeconds === 10 ? "󰴪" : (prefs.skipSeconds === 15 ? "󱥆" : "󰶖")
+                                                iconSize: 16
+                                                labelText: "-" + prefs.skipSeconds
                                                 highlighted: window.flashAction === "skip_backward"
                                                 featureSupported: window.isFeatureSupported("SkipBackward")
                                                 fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
@@ -2715,7 +2721,8 @@ FloatingWindow {
                                             }
                                             RemoteButton {
                                                 Layout.fillWidth: true
-                                                iconText: window.deviceState === "Playing" ? "󰏤" : "󰐊"
+                                                iconText: "󰐎"
+                                                iconSize: 17
                                                 emphasized: true
                                                 highlighted: window.flashAction === "play_pause"
                                                 featureSupported: window.isFeatureSupported("PlayPause")
@@ -2725,7 +2732,9 @@ FloatingWindow {
                                             }
                                             RemoteButton {
                                                 Layout.fillWidth: true
-                                                iconText: "󰈑"; labelText: "+" + prefs.skipSeconds
+                                                iconText: prefs.skipSeconds === 10 ? "󰵱" : (prefs.skipSeconds === 15 ? "󱤺" : "󰴆")
+                                                iconSize: 16
+                                                labelText: "+" + prefs.skipSeconds
                                                 highlighted: window.flashAction === "skip_forward"
                                                 featureSupported: window.isFeatureSupported("SkipForward")
                                                 fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
@@ -2814,7 +2823,8 @@ FloatingWindow {
                                             spacing: 6
 
                                             RemoteButton {
-                                                iconText: "󰖁"
+                                                iconText: "󰸈"
+                                                iconSize: 15
                                                 implicitWidth: 38; implicitHeight: 32
                                                 featureSupported: window.isFeatureSupported("SetVolume")
                                                 fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
