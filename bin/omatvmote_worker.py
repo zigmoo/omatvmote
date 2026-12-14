@@ -1813,6 +1813,7 @@ class OmaTvMoteWorker:
         self.artwork_dir: Path = resolve_artwork_dir()
         self.caster: AirPlayCastManager = AirPlayCastManager()
         self.fw_gate: UfwAuthGateManager = UfwAuthGateManager()
+        self._cast_play_task: Optional[asyncio.Task[Any]] = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def emit(self, payload: Dict[str, Any]) -> None:
@@ -1990,7 +1991,18 @@ class OmaTvMoteWorker:
             self.discovered[str(cfg.address)] = cfg
         return cfg
 
+    async def _stop_cast_play_task(self) -> None:
+        task = self._cast_play_task
+        self._cast_play_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.CancelledError, Exception):
+                pass
+
     async def _close_active(self) -> None:
+        await self._stop_cast_play_task()
         if self.caster.active:
             try:
                 await self.caster.stop()
@@ -2107,9 +2119,16 @@ class OmaTvMoteWorker:
 
     async def cmd_connect(self, req: Dict[str, Any]) -> Dict[str, Any]:
         storage = await self.ensure_storage()
+        await storage.load()
         await self._close_active()
 
         cfg = await self._resolve_config(req)
+        # Ensure stored credentials (e.g. freshly paired AirPlay/Companion) are applied to cfg
+        try:
+            settings = await storage.get_settings(cfg)
+            cfg.apply(settings)
+        except Exception:
+            pass
         protocol = parse_protocol(req.get("protocol"))
         atv = await pyatv.connect(cfg, self.loop, protocol=protocol, storage=storage)
         self.atv = atv
@@ -2572,6 +2591,9 @@ class OmaTvMoteWorker:
             paired = bool(self.pairing.has_paired)
             if paired:
                 await storage.save()
+                await storage.load()
+                # Clear cached discovered configs so next connect loads fresh stored credentials
+                self.discovered.clear()
             meta = dict(self.pairing_meta)
             meta["paired"] = paired
             return meta
@@ -2639,6 +2661,7 @@ class OmaTvMoteWorker:
         audio = bool(req.get("audio", False))
         port = int(req.get("port") or DEFAULT_CAST_PORT)
 
+        await self._stop_cast_play_task()
         cast_state = await self.caster.start(
             target=target,
             label=label,
@@ -2647,18 +2670,51 @@ class OmaTvMoteWorker:
             audio=audio,
             port=port,
         )
-        try:
+
+        # pyatv's play_url() stays open for the entire playback duration; run it in the background
+        # while waiting briefly to catch any immediate auth/connection errors.
+        async def _run_play() -> None:
             await atv.stream.play_url(cast_state["stream_url"], position=0)
-        except Exception as exc:
+
+        play_task = asyncio.create_task(_run_play())
+        self._cast_play_task = play_task
+
+        done, _ = await asyncio.wait({play_task}, timeout=2.0)
+        if play_task in done:
+            self._cast_play_task = None
+            exc = play_task.exception() if not play_task.cancelled() else None
             await self.caster.stop()
+            if exc is not None:
+                raise RuntimeError(
+                    f"Apple TV rejected AirPlay stream URL ({exc}). "
+                    f"Make sure AirPlay is paired and TCP port {port} is open from your LAN."
+                ) from exc
             raise RuntimeError(
-                f"Apple TV rejected AirPlay stream URL ({exc}). "
-                f"Make sure AirPlay is paired and TCP port {port} is open from your LAN."
-            ) from exc
+                f"Apple TV closed the AirPlay stream immediately — check that LAN TCP port {port} is open in UFW."
+            )
+
+        def _on_play_done(t: asyncio.Task[Any]) -> None:
+            if self._cast_play_task is t:
+                self._cast_play_task = None
+            err_msg = ""
+            if not t.cancelled():
+                try:
+                    exc = t.exception()
+                    if exc is not None:
+                        err_msg = sanitize_text(exc, 240)
+                except Exception:
+                    pass
+            async def _cleanup() -> None:
+                st = await self.caster.stop()
+                self.emit({"type": "event", "event": "cast", "cast": st, "error": err_msg})
+            self.schedule_task(_cleanup())
+
+        play_task.add_done_callback(_on_play_done)
         self.emit({"type": "event", "event": "cast", "cast": cast_state})
         return {"cast": cast_state}
 
     async def cmd_cast_stop(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        await self._stop_cast_play_task()
         cast_state = await self.caster.stop()
         if self.atv is not None:
             try:
