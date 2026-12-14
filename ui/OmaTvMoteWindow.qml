@@ -1702,7 +1702,9 @@ FloatingWindow {
                             CopyButton {
                                 objectName: "copyDeviceSpecsButton"
                                 textToCopy: (window.deviceName ? (window.deviceName + " · " + window.deviceAddress + " · ") : "") + window.deviceSpecsSummary
-                                iconSize: 12
+                                feedbackKey: window.deviceAddress
+                                tooltipText: "Copy device summary"
+                                iconSize: 13
                                 fillColor: "transparent"
                                 hoverColor: window.surfaceHover
                                 accentColor: window.themeAccent

@@ -314,6 +314,8 @@ ScrollView {
                     objectName: "copyDeviceInfoJsonButton"
                     labelText: "Copy JSON"
                     copiedLabelText: "Copied!"
+                    tooltipText: "Copy Device Info as JSON"
+                    feedbackKey: infoScroll.activeDevice ? String(infoScroll.activeDevice.address || "") : ""
                     textToCopy: infoScroll.deviceInfoJson()
                     fillColor: infoScroll.surfaceRaised
                     hoverColor: infoScroll.surfaceHover
