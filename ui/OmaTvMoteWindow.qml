@@ -998,12 +998,6 @@ FloatingWindow {
         selectSection(allNavOrder[nextIdx])
     }
 
-    onVisibleChanged: {
-        if (visible && !isTypingInField()) {
-            Qt.callLater(refocusSurface)
-        }
-    }
-
     function refocusSurface() {
         if (keySink) keySink.forceActiveFocus()
         else if (navRoot) navRoot.forceActiveFocus()
@@ -1347,7 +1341,10 @@ FloatingWindow {
     onClosed: closePalette()
     onCollapsedChanged: resizePalette.restart()
     onVisibleChanged: {
-        if (visible) floatWindow.restart()
+        if (visible) {
+            floatWindow.restart()
+            if (!isTypingInField()) Qt.callLater(refocusSurface)
+        }
     }
 
     Timer {
