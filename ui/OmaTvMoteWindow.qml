@@ -160,6 +160,9 @@ FloatingWindow {
     property string castResolution: ""
     property string castStreamUrl: ""
     property string castPreviewUrl: ""
+    property string castSnapshotUrl: ""
+    property bool castInlinePreviewOpen: false
+    property bool castInlinePreviewMuted: true
     property var castHttpHits: []
     property int castFps: 30
     property bool castIncludeAudio: false
@@ -1006,6 +1009,8 @@ FloatingWindow {
         castResolution = String(cs.resolution || "")
         castStreamUrl = String(cs.stream_url || "")
         castPreviewUrl = String(cs.preview_url || (castStreamUrl ? castStreamUrl.replace(/\/stream\.m3u8$/, "/preview") : ""))
+        castSnapshotUrl = String(cs.snapshot_url || (castStreamUrl ? castStreamUrl.replace(/\/stream\.m3u8$/, "/snapshot.jpg") : ""))
+        if (!castActive) castInlinePreviewOpen = false
         castHttpHits = cs.http_hits || []
     }
 
@@ -1658,6 +1663,11 @@ FloatingWindow {
                 port: castPort,
                 streamUrl: castStreamUrl,
                 previewUrl: castPreviewUrl,
+                snapshotUrl: castSnapshotUrl,
+                inlinePreviewOpen: castInlinePreviewOpen,
+                inlinePreviewMuted: castInlinePreviewMuted,
+                inlinePreviewState: inlineCastPreview ? inlineCastPreview.playerStateLabel : "Stopped",
+                inlinePreviewError: inlineCastPreview ? inlineCastPreview.playerErrorText : "",
                 httpHits: castHttpHits,
                 sourcesCount: (castSources || []).length,
                 firewall: {
@@ -4351,20 +4361,104 @@ FloatingWindow {
                                                     font.pixelSize: 11
                                                     elide: Text.ElideMiddle
                                                 }
-                                                RemoteButton {
-                                                    objectName: "openBrowserPreviewButton"
+                                                // Split Preview button: left half opens Chromium tab, right half toggles inline UX preview
+                                                Rectangle {
+                                                    objectName: "splitPreviewControl"
                                                     visible: window.castPreviewUrl.length > 0
                                                     implicitHeight: 24
-                                                    implicitWidth: 96
-                                                    iconText: "󰖟"
-                                                    labelText: "Preview"
-                                                    iconSize: 12; labelSize: 10
-                                                    fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
-                                                    borderColor: window.surfaceBorder; accentColor: window.themeAccent
-                                                    textColor: window.themeForeground
-                                                    onTriggered: {
-                                                        Qt.openUrlExternally(window.castPreviewUrl)
-                                                        window.refocusSurface()
+                                                    implicitWidth: splitPreviewRow.implicitWidth + 2
+                                                    radius: 6
+                                                    color: window.surfaceRaised
+                                                    border.width: 1
+                                                    border.color: window.castInlinePreviewOpen ? window.themeAccent : window.surfaceBorder
+                                                    clip: true
+
+                                                    RowLayout {
+                                                        id: splitPreviewRow
+                                                        anchors.fill: parent
+                                                        anchors.margins: 1
+                                                        spacing: 0
+
+                                                        Rectangle {
+                                                            id: browserHalf
+                                                            objectName: "openBrowserPreviewButton"
+                                                            implicitHeight: 22
+                                                            implicitWidth: browserHalfRow.implicitWidth + 14
+                                                            radius: 5
+                                                            color: browserHalfMa.pressed
+                                                                ? Qt.lighter(window.surfaceHover, 1.1)
+                                                                : (browserHalfMa.containsMouse ? window.surfaceHover : "transparent")
+
+                                                            Row {
+                                                                id: browserHalfRow
+                                                                anchors.centerIn: parent
+                                                                spacing: 4
+                                                                PlainText { text: "󰖟"; color: window.themeAccent; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                                                                PlainText { text: "Tab"; color: window.themeForeground; font.pixelSize: 10; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                                                            }
+
+                                                            MouseArea {
+                                                                id: browserHalfMa
+                                                                anchors.fill: parent
+                                                                hoverEnabled: true
+                                                                cursorShape: Qt.PointingHandCursor
+                                                                onClicked: {
+                                                                    Qt.openUrlExternally(window.castPreviewUrl)
+                                                                    window.refocusSurface()
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Rectangle {
+                                                            Layout.fillHeight: true
+                                                            Layout.topMargin: 3
+                                                            Layout.bottomMargin: 3
+                                                            implicitWidth: 1
+                                                            color: window.surfaceBorder
+                                                        }
+
+                                                        Rectangle {
+                                                            id: inlineHalf
+                                                            objectName: "toggleInlinePreviewButton"
+                                                            implicitHeight: 22
+                                                            implicitWidth: inlineHalfRow.implicitWidth + 14
+                                                            radius: 5
+                                                            color: window.castInlinePreviewOpen
+                                                                ? Qt.alpha(window.themeAccent, 0.24)
+                                                                : (inlineHalfMa.pressed
+                                                                    ? Qt.lighter(window.surfaceHover, 1.1)
+                                                                    : (inlineHalfMa.containsMouse ? window.surfaceHover : "transparent"))
+
+                                                            Row {
+                                                                id: inlineHalfRow
+                                                                anchors.centerIn: parent
+                                                                spacing: 4
+                                                                PlainText {
+                                                                    text: "󰹑"
+                                                                    color: window.castInlinePreviewOpen ? window.themeAccent : window.themeForeground
+                                                                    font.pixelSize: 12
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                }
+                                                                PlainText {
+                                                                    text: "Inline"
+                                                                    color: window.castInlinePreviewOpen ? window.themeAccent : window.themeForeground
+                                                                    font.pixelSize: 10
+                                                                    font.bold: true
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                }
+                                                            }
+
+                                                            MouseArea {
+                                                                id: inlineHalfMa
+                                                                anchors.fill: parent
+                                                                hoverEnabled: true
+                                                                cursorShape: Qt.PointingHandCursor
+                                                                onClicked: {
+                                                                    window.castInlinePreviewOpen = !window.castInlinePreviewOpen
+                                                                    window.refocusSurface()
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -4498,6 +4592,31 @@ FloatingWindow {
                                                 }
                                             }
                                         }
+                                    }
+
+                                    // Inline Live Stream Preview Container (toggled by the Inline half of the Preview button)
+                                    InlineCastPreview {
+                                        id: inlineCastPreview
+                                        Layout.fillWidth: true
+                                        visible: window.castActive && window.castInlinePreviewOpen && window.castStreamUrl.length > 0
+                                        active: window.castActive && window.castInlinePreviewOpen && window.visible && window.topTab === "controls" && window.currentSection === "stream"
+                                        streamUrl: window.castStreamUrl
+                                        snapshotUrl: window.castSnapshotUrl
+                                        sourceLabel: window.castSourceName || window.castLabel
+                                        resolution: window.castResolution
+                                        fps: window.castFps
+                                        muted: window.castInlinePreviewMuted
+                                        themeForeground: window.themeForeground
+                                        themeAccent: window.themeAccent
+                                        themeWarning: window.themeWarning
+                                        themeMuted: window.themeMuted
+                                        surfaceBase: window.surfaceBase
+                                        surfaceRaised: window.surfaceRaised
+                                        surfaceHover: window.surfaceHover
+                                        surfaceBorder: window.surfaceBorder
+                                        onMutedChanged: window.castInlinePreviewMuted = muted
+                                        onCloseRequested: window.castInlinePreviewOpen = false
+                                        onInteractionDone: window.refocusSurface()
                                     }
                                 }
                             }

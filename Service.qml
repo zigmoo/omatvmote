@@ -64,6 +64,13 @@ Scope {
         function castPortal(): void { panel.startCast("portal", "Hyprland Window (Portal)") }
         function castTarget(target: string, label: string): void { panel.startCast(target, label || target) }
         function stopCast(): void { panel.stopCast() }
+        function toggleInlinePreview(): void {
+            if (panel.castActive) panel.castInlinePreviewOpen = !panel.castInlinePreviewOpen
+        }
+        function setInlinePreview(mode: string): void {
+            var m = String(mode || "").trim().toLowerCase()
+            panel.castInlinePreviewOpen = (m === "1" || m === "true" || m === "on" || m === "open") && panel.castActive
+        }
         function uxState(): string { return panel.buildUxStateJson() }
         function castSources(): string {
             return JSON.stringify({
@@ -76,6 +83,8 @@ Scope {
                 resolution: panel.castResolution,
                 streamUrl: panel.castStreamUrl,
                 previewUrl: panel.castPreviewUrl,
+                snapshotUrl: panel.castSnapshotUrl,
+                inlinePreviewOpen: panel.castInlinePreviewOpen,
                 httpHits: panel.castHttpHits,
                 sources: panel.castSources
             })
@@ -113,6 +122,8 @@ Scope {
                     { name: "castSources", args: [], returns: "json", summary: "List Hyprland windows/monitors and local HLS cast state" },
                     { name: "castPortal", args: [], returns: "void", summary: "Cast a Hyprland window via native portal picker (AirPlay HLS)" },
                     { name: "castTarget", args: ["<portal|monitor|WxH+X+Y>", "[label]"], returns: "void", summary: "Cast a specific Hyprland monitor or window region via AirPlay HLS" },
+                    { name: "toggleInlinePreview", args: [], returns: "void", summary: "Toggle the inline AirPlay HLS preview panel inside the Cast section" },
+                    { name: "setInlinePreview", args: ["on|off"], returns: "void", summary: "Explicitly show or hide the inline AirPlay HLS preview panel" },
                     { name: "stopCast", args: [], returns: "void", summary: "Stop active Hyprland AirPlay HLS cast and clean up segments" }
                 ],
                 headlessFallback: "$HOME/dil/plugins/omatvmote/bin/omatvmote_python.sh --once '{\"cmd\":\"scan\"}'"

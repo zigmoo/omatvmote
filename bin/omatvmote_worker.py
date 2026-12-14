@@ -870,6 +870,7 @@ class AirPlayCastManager:
         self.port: int = DEFAULT_CAST_PORT
         self.stream_url: str = ""
         self.preview_url: str = ""
+        self.snapshot_url: str = ""
         self.hls_dir: Path = resolve_hls_dir()
         self._gsr_proc: Any = None
         self._ffmpeg_proc: Any = None
@@ -905,6 +906,7 @@ class AirPlayCastManager:
             "port": self.port,
             "stream_url": self.stream_url if alive else "",
             "preview_url": self.preview_url if alive else "",
+            "snapshot_url": self.snapshot_url if alive else "",
             "http_hits": list(self._http_hits[-10:]) if alive else [],
         }
 
@@ -1004,9 +1006,56 @@ class AirPlayCastManager:
                 },
             )
 
+        async def handle_snapshot(request: Any) -> Any:
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if not ffmpeg_bin:
+                return web.Response(status=503, text="ffmpeg unavailable")
+            ts_files = sorted(
+                (p for p in hls_dir.glob("*.ts") if p.is_file() and p.stat().st_size > 1024),
+                key=lambda p: p.stat().st_mtime,
+            )
+            if not ts_files:
+                return web.Response(status=404, text="No segments ready yet")
+            latest_ts = ts_files[-1]
+            proc = await asyncio.create_subprocess_exec(
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(latest_ts),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale='min(960,iw)':-2",
+                "-q:v",
+                "4",
+                "-f",
+                "image2",
+                "pipe:1",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                jpg_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                return web.Response(status=504, text="Snapshot timed out")
+            if proc.returncode != 0 or not jpg_bytes:
+                return web.Response(status=502, text="Snapshot decode failed")
+            return web.Response(
+                body=jpg_bytes,
+                content_type="image/jpeg",
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "Access-Control-Allow-Origin": "*",
+                },
+            )
+
         app = web.Application()
         app.router.add_get("/", handle_preview)
         app.router.add_get("/preview", handle_preview)
+        app.router.add_get("/snapshot.jpg", handle_snapshot)
         app.router.add_get("/{name}", handle_hls)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
@@ -1307,6 +1356,7 @@ class AirPlayCastManager:
         self.port = port
         self.stream_url = f"http://{lan_ip}:{port}/stream.m3u8"
         self.preview_url = f"http://{lan_ip}:{port}/preview"
+        self.snapshot_url = f"http://{lan_ip}:{port}/snapshot.jpg"
         return self.state()
 
     async def stop(self) -> Dict[str, Any]:
@@ -1349,6 +1399,7 @@ class AirPlayCastManager:
         self.resolution = ""
         self.stream_url = ""
         self.preview_url = ""
+        self.snapshot_url = ""
         return self.state()
 MAX_URL_LEN = 2048
 MAX_HOSTS = 32
