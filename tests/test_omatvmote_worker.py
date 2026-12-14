@@ -430,6 +430,21 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertIn("omarchy-shell moo.omatvmote devices", readme)
         self.assertIn("omarchy-shell moo.omatvmote deviceInfo", readme)
         self.assertIn("srptools<2", readme)
+        self.assertIn("## Tested Apple TV & AirPlay Models", readme)
+        self.assertIn("AppleTV3,2", readme)
+        self.assertIn("AppleTV11,1", readme)
+        self.assertIn("AppleTV14,1", readme)
+
+        readme_info = worker_mod.collect_readme_info(PLUGIN_ROOT)
+        self.assertTrue(readme_info["exists"])
+        self.assertGreater(readme_info["lines"], 50)
+        kinds = {b["kind"] for b in readme_info["blocks"]}
+        self.assertTrue({"h1", "h2", "table", "code", "bullet"}.issubset(kinds))
+
+        win_src = (PLUGIN_ROOT / "ui" / "OmaTvMoteWindow.qml").read_text(encoding="utf-8")
+        self.assertIn("ReadmePanel {", win_src)
+        self.assertLess(win_src.index("AboutPanel {"), win_src.index("ReadmePanel {"))
+        self.assertLess(win_src.index('tab.about'), win_src.index('tab.readme'))
 
 
 if __name__ == "__main__":

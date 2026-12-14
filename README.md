@@ -12,6 +12,22 @@ Controlling Apple TVs (from legacy Apple TV 2nd/3rd Gen up through Apple TV 4K 3
 
 ---
 
+## Tested Apple TV & AirPlay Models
+
+Models verified live against `pyatv 0.18.0` on a local LAN (`10.0.1.0/24`):
+
+| Model | Model ID | OS Tested | Protocols Tested | Verified Capabilities |
+|---|---|---|---|---|
+| **Apple TV 3rd Gen (Rev A)** | `AppleTV3,2` | Legacy `8.4.4` (Build `12H1006`) | DMAP (paired), AirPlay, RAOP | Full Apple Remote Gen 2/3 profile, D-Pad (`Up`/`Down`/`Left`/`Right`/`Select`), `Menu`/`TopMenu`, Volume/`SetVolume` step fallback, AirPlay `PlayUrl`/`StreamFile`, live hardware/build telemetry, experimental DACP `cmte` keyboard fallback |
+| **Apple TV 4K (2nd Gen)** | `AppleTV11,1` | `tvOS 27.2.1` | Companion (paired), AirPlay, RAOP | Full 2-step Companion PIN pairing (`srptools<2` + compat shim), Siri Remote (2nd Gen) profile, 68 features, Power (`On`/`Off`), D-Pad & Touchpad, Control Center, App Switcher, Apps/Accounts, Live Keyboard Passthrough (`keyboardTransport: companion`), Device Info JSON |
+| **Apple TV 4K (3rd Gen)** | `AppleTV14,1` | `tvOS 27.2.1` | Companion, AirPlay, RAOP | Avahi + `pyatv` LAN discovery, hardware specs/model identification (`Siri Remote 3rd Gen` profile), AirPlay telemetry; ready for 2-step Companion PIN pairing |
+| **HomePod (1st Gen)** | `AudioAccessory1,1` | `tvOS 27.2.1` | AirPlay, Companion, RAOP | LAN discovery, amber HomePod differentiation badge, HomePod Audio Mode (hides TV Clickpad) |
+| **HomePod mini** | `AudioAccessory5,1` | `tvOS 27.2.1` | AirPlay, Companion, RAOP | LAN discovery, amber HomePod differentiation badge, HomePod Audio Mode |
+
+> **Untested / Supported by Profile:** Apple TV 2nd Gen (`AppleTV2,1`), Apple TV 3rd Gen (`AppleTV3,1`), Apple TV HD 4th Gen (`AppleTV5,3`), and Apple TV 4K 1st Gen (`AppleTV6,2`) have full hardware spec entries and dedicated remote profiles (`Apple Remote` / `Siri Remote 1st Gen`), awaiting live hardware verification.
+
+---
+
 ## What It Does
 
 ### Top Bar & Global Header
@@ -23,7 +39,7 @@ Controlling Apple TVs (from legacy Apple TV 2nd/3rd Gen up through Apple TV 4K 3
   - **Apple TV 2nd / 3rd Gen (Legacy DMAP):** Experimental DACP `cmte` text-prompt passthrough fallback.
 - **Header Quick Actions:** `Scan`, `Type to TV`, `Keys ON/OFF` (remote keyboard capture toggle), `Wake/Sleep`, `Refresh`, `Connect/Disconnect`, and UI zoom (`−`/`+`, `75%–150%`).
 
-### Top-Level Tabs (`Controls` | `Config` | `About`)
+### Top-Level Tabs (`Controls` | `Config` | `About` | `Readme`)
 
 #### 1. `Controls` Tab
 - **`Remote` Subtab — Generation-Accurate Physical Remote Profiles:**
@@ -55,6 +71,9 @@ Controlling Apple TVs (from legacy Apple TV 2nd/3rd Gen up through Apple TV 4K 3
 #### 3. `About` Tab
 - Live repository metadata (branch, total commit count, current commit SHA, source path, DIL task `DIL-A3731`, author, license) and runtime dependency versions (`pyatv`, Python, Quickshell, `avahi-browse`).
 
+#### 4. `Readme` Tab
+- Live rendered view of this `README.md` directly inside OmaTVMote (read from disk, always in sync), complete with **Copy Markdown** and **Refresh** actions and full Arrow/Vi scrolling.
+
 ---
 
 ## Keyboard & Vi Navigation
@@ -63,7 +82,7 @@ All tabs support full keyboard and Vi-style navigation when `Keys ON` is enabled
 
 | Scope | Keys | Action |
 |---|---|---|
-| **Global Tabs** | `Alt+1` / `Alt+2` / `Alt+3` | Switch top tabs (`Controls` / `Config` / `About`) |
+| **Global Tabs** | `Alt+1` / `Alt+2` / `Alt+3` / `Alt+4` | Switch top tabs (`Controls` / `Config` / `About` / `Readme`) |
 | **Subtabs** | `1`–`5` | Jump to `Remote`, `Apps & Input`, `AirPlay`, `Devices & Pair`, `Device Info` |
 | **Tab Cycle** | `Tab` / `Shift+Tab`, `Shift+H` / `Shift+L`, `Ctrl+h` / `Ctrl+l` | Cycle active tabs |
 | **Live Type** | `Shift+T` | Toggle Live Keyboard Passthrough (`Type to TV`) |
@@ -139,7 +158,7 @@ omarchy-shell moo.omatvmote deviceInfo
 | `devices` | *(none)* | JSON | All discovered LAN targets with `category`, `generation`, `protocols`, `pairedProtocols` |
 | `deviceInfo` | *(none)* | JSON | Active device specs, AirPlay/Rapport versions, MAC/IP, and complete `features` map |
 | `open` / `close` / `toggle` | *(none)* | void | Show, hide, or toggle the floating remote window |
-| `tab` | `remote` \| `apps` \| `stream` \| `devices` \| `info` \| `config` \| `about` | void | Open window and jump directly to a tab/subtab |
+| `tab` | `remote` \| `apps` \| `stream` \| `devices` \| `info` \| `config` \| `about` \| `readme` | void | Open window and jump directly to a tab/subtab |
 | `scan` | *(none)* | void | Trigger fresh Avahi + `pyatv` LAN scan |
 | `connect` | `<ip-or-hostname>` | void | Connect to a target (e.g. `10.0.1.67` or `10.0.1.182`) |
 | `disconnect` | *(none)* | void | Disconnect active session |

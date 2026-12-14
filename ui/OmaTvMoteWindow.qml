@@ -70,10 +70,12 @@ FloatingWindow {
     color: themeBackground
 
     // ---- Reactive Controller State
-    property string topTab: "controls" // controls | config | about
+    property string topTab: "controls" // controls | config | about | readme
     property string currentSection: "remote" // remote | apps | stream | devices | info
     property var aboutData: null
     property bool loadingAbout: false
+    property var readmeData: null
+    property bool loadingReadme: false
     property bool workerReady: false
     property string pyatvVersion: ""
     property bool connected: false
@@ -90,7 +92,7 @@ FloatingWindow {
 
     // Keyboard & Vi navigation state across all tabs
     readonly property var sectionOrder: ["remote", "apps", "stream", "devices", "info"]
-    readonly property var allNavOrder: ["remote", "apps", "stream", "devices", "info", "config", "about"]
+    readonly property var allNavOrder: ["remote", "apps", "stream", "devices", "info", "config", "about", "readme"]
     readonly property var pairingProtocols: ["Companion", "AirPlay", "DMAP", "MRP", "RAOP"]
     property int appsNavIndex: 0
     property int streamNavIndex: 0
@@ -547,6 +549,7 @@ FloatingWindow {
             if (cmd === "scan") scanning = false
             if (cmd === "connect") connecting = false
             if (cmd === "about") loadingAbout = false
+            if (cmd === "readme") loadingReadme = false
 
             if (!msg.ok) {
                 errorMessage = String(msg.error || "Command failed")
@@ -557,6 +560,8 @@ FloatingWindow {
             var data = msg.data || {}
             if (cmd === "about") {
                 aboutData = data
+            } else if (cmd === "readme") {
+                readmeData = data
             } else if (cmd === "scan") {
                 discoveredDevices = data.devices || []
                 var tvCount = discoveredDevices.filter(function(d) { return d && d.category === "apple_tv" }).length
@@ -933,8 +938,16 @@ FloatingWindow {
         sendWorkerCommand({ cmd: "about" })
     }
 
+    function loadReadmeInfo() {
+        loadingReadme = true
+        sendWorkerCommand({ cmd: "readme" })
+    }
+
     function openSection(name) {
-        if (name === "about") {
+        if (name === "readme") {
+            topTab = "readme"
+            loadReadmeInfo()
+        } else if (name === "about") {
             topTab = "about"
             loadAboutInfo()
         } else if (name === "config") {
@@ -949,13 +962,18 @@ FloatingWindow {
     }
 
     function selectTopTab(tabName) {
-        if (tabName !== "controls" && tabName !== "config" && tabName !== "about") return
+        if (tabName !== "controls" && tabName !== "config" && tabName !== "about" && tabName !== "readme") return
         topTab = tabName
         if (tabName === "about") loadAboutInfo()
+        if (tabName === "readme") loadReadmeInfo()
         refocusSurface()
     }
 
     function selectSection(name) {
+        if (name === "readme") {
+            selectTopTab("readme")
+            return
+        }
         if (name === "about") {
             selectTopTab("about")
             return
@@ -973,7 +991,7 @@ FloatingWindow {
     }
 
     function stepSection(delta) {
-        var curKey = (topTab === "about") ? "about" : ((topTab === "config") ? "config" : currentSection)
+        var curKey = (topTab === "readme") ? "readme" : ((topTab === "about") ? "about" : ((topTab === "config") ? "config" : currentSection))
         var idx = allNavOrder.indexOf(curKey)
         if (idx < 0) idx = 0
         var nextIdx = (idx + delta + allNavOrder.length) % allNavOrder.length
@@ -986,7 +1004,8 @@ FloatingWindow {
 
     function activeScrollFlickable() {
         var sv = null
-        if (topTab === "about") sv = aboutPanel
+        if (topTab === "readme") sv = readmePanel
+        else if (topTab === "about") sv = aboutPanel
         else if (topTab === "config") sv = configPanel
         else if (currentSection === "remote") sv = remoteScroll
         else if (currentSection === "apps") sv = appsScroll
@@ -1077,11 +1096,12 @@ FloatingWindow {
             return
         }
 
-        // Global direct tab switching (Alt+1/2/3, 1-7, Tab/Backtab, Shift+H/L, Ctrl+h/l/Left/Right)
+        // Global direct tab switching (Alt+1/2/3/4, 1-8, Tab/Backtab, Shift+H/L, Ctrl+h/l/Left/Right)
         var alt = (mods & Qt.AltModifier) !== 0
         if (alt && key === Qt.Key_1) { selectTopTab("controls"); event.accepted = true; return }
         if (alt && key === Qt.Key_2) { selectTopTab("config"); event.accepted = true; return }
         if (alt && key === Qt.Key_3) { selectTopTab("about"); event.accepted = true; return }
+        if (alt && key === Qt.Key_4) { selectTopTab("readme"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_1) { selectSection("remote"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_2) { selectSection("apps"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_3) { selectSection("stream"); event.accepted = true; return }
@@ -1089,6 +1109,7 @@ FloatingWindow {
         if (!ctrl && !alt && key === Qt.Key_5) { selectSection("info"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_6) { selectTopTab("config"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_7) { selectTopTab("about"); event.accepted = true; return }
+        if (!ctrl && !alt && key === Qt.Key_8) { selectTopTab("readme"); event.accepted = true; return }
         if (key === Qt.Key_Tab && !shift) { stepSection(1); event.accepted = true; return }
         if (key === Qt.Key_Backtab || (key === Qt.Key_Tab && shift)) { stepSection(-1); event.accepted = true; return }
         if ((shift && key === Qt.Key_L) || (ctrl && (key === Qt.Key_L || key === Qt.Key_Right))) { stepSection(1); event.accepted = true; return }
@@ -1120,6 +1141,17 @@ FloatingWindow {
         var isLeft = (key === Qt.Key_Left) || (!ctrl && !shift && key === Qt.Key_H)
         var isRight = (key === Qt.Key_Right) || (!ctrl && !shift && key === Qt.Key_L)
         var isEnter = (key === Qt.Key_Return || key === Qt.Key_Enter)
+
+        // ---- TOP TAB: README
+        if (topTab === "readme") {
+            if (isDown) { scrollActiveTab(90); event.accepted = true; return }
+            if (isUp) { scrollActiveTab(-90); event.accepted = true; return }
+            if (isLeft) { stepSection(-1); event.accepted = true; return }
+            if (isRight) { stepSection(1); event.accepted = true; return }
+            if (!ctrl && !shift && key === Qt.Key_R) { loadReadmeInfo(); event.accepted = true; return }
+            if (!ctrl && !shift && key === Qt.Key_G) { scrollActiveTabEdge(false); event.accepted = true; return }
+            return
+        }
 
         // ---- TOP TAB: ABOUT
         if (topTab === "about") {
@@ -1407,13 +1439,13 @@ FloatingWindow {
                 visible: !window.collapsed
                 spacing: 0
 
-                // 0) Primary Top-Level TabBar (WebcamTuner pattern: Controls | Config | About)
+                // 0) Primary Top-Level TabBar (WebcamTuner pattern: Controls | Config | About | Readme)
                 TabBar {
                     id: mainTabs
                     objectName: "navigationTabs"
                     Layout.fillWidth: true
                     focusPolicy: Qt.NoFocus
-                    currentIndex: window.topTab === "about" ? 2 : (window.topTab === "config" ? 1 : 0)
+                    currentIndex: window.topTab === "readme" ? 3 : (window.topTab === "about" ? 2 : (window.topTab === "config" ? 1 : 0))
                     background: Rectangle { color: window.themeBackground }
 
                     NavigationTab {
@@ -1450,6 +1482,18 @@ FloatingWindow {
                         textColor: window.themeForeground
                         mutedColor: window.themeMuted
                         onClicked: window.selectTopTab("about")
+                    }
+
+                    NavigationTab {
+                        iconText: "󰈙"
+                        text: window.t("tab.readme")
+                        surfaceColor: window.themeBackground
+                        hoverColor: window.surfaceBase
+                        activeFillColor: window.surfaceRaised
+                        accentColor: window.themeAccent
+                        textColor: window.themeForeground
+                        mutedColor: window.themeMuted
+                        onClicked: window.selectTopTab("readme")
                     }
                 }
 
@@ -2142,11 +2186,12 @@ FloatingWindow {
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: window.surfaceBorder }
 
-                // 4) Tab Content Area (0..4 = Controls sub-tabs, 5 = Config tab, 6 = About tab)
+                // 4) Tab Content Area (0..4 = Controls sub-tabs, 5 = Config tab, 6 = About tab, 7 = Readme tab)
                 StackLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     currentIndex: {
+                        if (window.topTab === "readme") return 7
                         if (window.topTab === "about") return 6
                         if (window.topTab === "config") return 5
                         if (window.currentSection === "apps") return 1
@@ -4110,6 +4155,27 @@ FloatingWindow {
                         surfaceHover: window.surfaceHover
                         surfaceBorder: window.surfaceBorder
                         onRefreshRequested: window.loadAboutInfo()
+                    }
+
+                    // =====================================================
+                    // TAB 7: README (LIVE RENDERED DOCUMENTATION)
+                    // =====================================================
+                    ReadmePanel {
+                        id: readmePanel
+                        readmeData: window.readmeData
+                        loadingReadme: window.loadingReadme
+                        themeBackground: window.themeBackground
+                        themeForeground: window.themeForeground
+                        themeAccent: window.themeAccent
+                        themeWarning: window.themeWarning
+                        themeUrgent: window.themeUrgent
+                        themeMuted: window.themeMuted
+                        surfaceBase: window.surfaceBase
+                        surfaceRaised: window.surfaceRaised
+                        surfaceHover: window.surfaceHover
+                        surfaceBorder: window.surfaceBorder
+                        onRefreshRequested: window.loadReadmeInfo()
+                        onRefocusRequested: window.refocusSurface()
                     }
                 }
             }

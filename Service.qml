@@ -73,7 +73,7 @@ Scope {
                     { name: "open", args: [], returns: "void", summary: "Show the floating OmaTVMote remote window" },
                     { name: "close", args: [], returns: "void", summary: "Hide the floating window" },
                     { name: "toggle", args: [], returns: "void", summary: "Toggle window visibility" },
-                    { name: "tab", args: ["remote|apps|stream|devices|info|config|about"], returns: "void", summary: "Open and switch to a tab/subtab" },
+                    { name: "tab", args: ["remote|apps|stream|devices|info|config|about|readme"], returns: "void", summary: "Open and switch to a tab/subtab" },
                     { name: "scan", args: [], returns: "void", summary: "Trigger Avahi + pyatv LAN discovery" },
                     { name: "connect", args: ["<ip-or-host>"], returns: "void", summary: "Connect to an Apple TV or AirPlay device" },
                     { name: "disconnect", args: [], returns: "void", summary: "Disconnect from the current device" },

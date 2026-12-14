@@ -567,6 +567,116 @@ def _run_cmd_short(argv: List[str], cwd: Optional[Path] = None, timeout: float =
     return None
 
 
+def _strip_inline_md(text: str) -> str:
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    return s.strip()
+
+
+def parse_readme_blocks(markdown_text: str) -> List[Dict[str, Any]]:
+    """Parse README.md into safe plain-text structural blocks for QML rendering."""
+    blocks: List[Dict[str, Any]] = []
+    lines = markdown_text.splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        raw = lines[i]
+        stripped = raw.strip()
+        if not stripped:
+            i += 1
+            continue
+        if stripped.startswith("```"):
+            lang = stripped[3:].strip()
+            code_lines: List[str] = []
+            i += 1
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            if i < n:
+                i += 1
+            blocks.append({"kind": "code", "lang": lang, "text": "\n".join(code_lines)})
+            continue
+        if stripped in ("---", "***", "___"):
+            blocks.append({"kind": "hr", "text": ""})
+            i += 1
+            continue
+        m_hdr = re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if m_hdr:
+            level = len(m_hdr.group(1))
+            blocks.append({"kind": f"h{level}", "text": _strip_inline_md(m_hdr.group(2))})
+            i += 1
+            continue
+        if stripped.startswith(">"):
+            quote_lines: List[str] = []
+            while i < n and lines[i].strip().startswith(">"):
+                quote_lines.append(_strip_inline_md(lines[i].strip().lstrip(">").strip()))
+                i += 1
+            blocks.append({"kind": "quote", "text": " ".join(q for q in quote_lines if q)})
+            continue
+        if stripped.startswith("|") and i + 1 < n and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1].strip()):
+            headers = [_strip_inline_md(c) for c in stripped.strip("|").split("|")]
+            rows: List[List[str]] = []
+            i += 2
+            while i < n and lines[i].strip().startswith("|"):
+                cells = [_strip_inline_md(c) for c in lines[i].strip().strip("|").split("|")]
+                rows.append(cells)
+                i += 1
+            blocks.append({"kind": "table", "headers": headers, "rows": rows})
+            continue
+        m_bul = re.match(r"^(\s*)[-*]\s+(.+)$", raw)
+        if m_bul:
+            indent = len(m_bul.group(1)) // 2
+            blocks.append({"kind": "bullet", "indent": indent, "text": _strip_inline_md(m_bul.group(2))})
+            i += 1
+            continue
+        para_lines = [_strip_inline_md(stripped)]
+        i += 1
+        while i < n:
+            nxt = lines[i].strip()
+            if (
+                not nxt
+                or nxt.startswith("#")
+                or nxt.startswith("```")
+                or nxt.startswith(">")
+                or nxt.startswith("|")
+                or nxt in ("---", "***", "___")
+                or re.match(r"^\s*[-*]\s+", lines[i])
+            ):
+                break
+            para_lines.append(_strip_inline_md(nxt))
+            i += 1
+        blocks.append({"kind": "p", "text": " ".join(para_lines)})
+    return blocks
+
+
+def collect_readme_info(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
+    """Read README.md directly from the plugin root for live in-app rendering."""
+    root = (plugin_root or Path(__file__).resolve().parent.parent).resolve()
+    readme_path = root / "README.md"
+    try:
+        markdown = readme_path.read_text(encoding="utf-8")
+    except Exception as exc:
+        return {
+            "path": str(readme_path),
+            "exists": False,
+            "markdown": "",
+            "blocks": [],
+            "lines": 0,
+            "bytes": 0,
+            "error": str(exc),
+        }
+    return {
+        "path": str(readme_path),
+        "exists": True,
+        "markdown": markdown,
+        "blocks": parse_readme_blocks(markdown),
+        "lines": len(markdown.splitlines()),
+        "bytes": len(markdown.encode("utf-8")),
+        "error": "",
+    }
+
+
 def collect_about_info(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
     """Gather live plugin manifest, author, git repo/commit info, and runtime dependencies."""
     root = (plugin_root or Path(__file__).resolve().parent.parent).resolve()
@@ -1060,6 +1170,9 @@ class OmaTvMoteWorker:
 
     async def cmd_about(self, req: Dict[str, Any]) -> Dict[str, Any]:
         return collect_about_info()
+
+    async def cmd_readme(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        return collect_readme_info()
 
     async def cmd_ping(self, req: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -1747,6 +1860,7 @@ class OmaTvMoteWorker:
         handlers = {
             "ping": self.cmd_ping,
             "about": self.cmd_about,
+            "readme": self.cmd_readme,
             "scan": self.cmd_scan,
             "connect": self.cmd_connect,
             "disconnect": self.cmd_disconnect,
