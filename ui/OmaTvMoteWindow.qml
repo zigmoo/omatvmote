@@ -159,6 +159,7 @@ FloatingWindow {
     property string castWorkspace: ""
     property string castResolution: ""
     property string castStreamUrl: ""
+    property string castPreviewUrl: ""
     property var castHttpHits: []
     property int castFps: 30
     property bool castIncludeAudio: false
@@ -1004,6 +1005,7 @@ FloatingWindow {
         castWorkspace = String(cs.workspace || "")
         castResolution = String(cs.resolution || "")
         castStreamUrl = String(cs.stream_url || "")
+        castPreviewUrl = String(cs.preview_url || (castStreamUrl ? castStreamUrl.replace(/\/stream\.m3u8$/, "/preview") : ""))
         castHttpHits = cs.http_hits || []
     }
 
@@ -1585,6 +1587,107 @@ FloatingWindow {
         }
     }
 
+    function buildUxStateJson() {
+        var dev = activeDevice
+        return JSON.stringify({
+            capturedAt: new Date().toISOString(),
+            plugin: "moo.omatvmote",
+            pyatvVersion: pyatvVersion,
+            ui: {
+                opened: visible,
+                collapsed: collapsed,
+                topTab: topTab,
+                section: currentSection,
+                scalePercent: Math.round(interfaceScale * 100),
+                keyboardRemoteMode: keyboardRemoteMode,
+                liveTypeOpen: liveTypeOpen,
+                statusMessage: statusMessage,
+                errorMessage: errorMessage,
+                lastActionFeedback: lastActionFeedback
+            },
+            connection: {
+                workerReady: workerReady,
+                connected: connected,
+                connecting: connecting,
+                scanning: scanning,
+                refreshing: refreshing,
+                companionPaired: companionPaired,
+                airPlayPaired: airPlayPaired,
+                activeDevice: dev ? {
+                    name: dev.name || "",
+                    address: dev.address || "",
+                    identifier: dev.identifier || "",
+                    model: dev.model || "",
+                    model_str: dev.model_str || "",
+                    raw_model: dev.raw_model || "",
+                    os: dev.os || "",
+                    version: dev.version || "",
+                    generation: deviceGeneration,
+                    specsSummary: deviceSpecsSummary,
+                    services: dev.services || []
+                } : null
+            },
+            remote: {
+                remoteProfile: remoteProfile,
+                padMode: padMode,
+                inputActionMode: inputActionMode,
+                deviceState: deviceState,
+                nowPlaying: playingData || ({}),
+                volumePercent: Math.round(volumePercent),
+                volumeAvailable: volumeAvailable,
+                powerState: powerState,
+                keyboard: {
+                    focus: keyboardFocus,
+                    transport: keyboardTransport,
+                    text: keyboardText
+                }
+            },
+            airplayCast: {
+                active: castActive,
+                starting: castStarting,
+                label: castLabel,
+                sourceType: castSourceType,
+                sourceName: castSourceName,
+                appClass: castAppClass,
+                monitor: castMonitor,
+                workspace: castWorkspace,
+                resolution: castResolution,
+                fps: castFps,
+                audio: castIncludeAudio,
+                lanIp: castLanIp,
+                port: castPort,
+                streamUrl: castStreamUrl,
+                previewUrl: castPreviewUrl,
+                httpHits: castHttpHits,
+                sourcesCount: (castSources || []).length,
+                firewall: {
+                    ufwActive: fwUfwActive,
+                    portOpen: fwPortOpen,
+                    authorized: fwAuthorized,
+                    busy: fwBusy,
+                    subnet: fwSubnet,
+                    pkexecAvailable: fwPkexecAvailable
+                }
+            },
+            pairing: {
+                active: pairingActive,
+                protocol: pairingProtocol,
+                targetAddress: pairingTargetAddress,
+                deviceName: pairingDeviceName,
+                deviceProvidesPin: pairingDeviceProvidesPin
+            },
+            discovery: {
+                discoveredCount: (discoveredDevices || []).length,
+                onlineAppleTvs: (onlineAppleTvs || []).map(function(d) {
+                    return { name: d.name, address: d.address, short_gen: d.short_gen, raw_model: d.raw_model }
+                }),
+                onlineHomePods: (onlineHomePods || []).map(function(d) {
+                    return { name: d.name, address: d.address, raw_model: d.raw_model }
+                })
+            }
+        }, null, 2)
+    }
+
     function isTypingInField() {
         var focused = titlebar ? titlebar.Window.activeFocusItem : null
         return (focused instanceof TextInput) || (focused instanceof TextEdit)
@@ -1639,6 +1742,8 @@ FloatingWindow {
                 mutedColor: window.themeMuted
                 hoverColor: window.surfaceHover
                 accentColor: window.themeAccent
+                copyStateProvider: function() { return window.buildUxStateJson() }
+                onStateCopied: window.refocusSurface()
                 onMoveRequested: window.startSystemMove()
                 onMinimizeRequested: window.toggleCollapse()
                 onCloseRequested: window.closePalette()
@@ -2188,10 +2293,12 @@ FloatingWindow {
 
                 // Error Banner (only when errorMessage non-empty)
                 Rectangle {
+                    objectName: "errorBanner"
                     Layout.fillWidth: true
                     visible: window.errorMessage.length > 0
                     implicitHeight: errorRow.implicitHeight + 12
                     color: Qt.alpha(window.themeUrgent, 0.16)
+                    clip: true
 
                     RowLayout {
                         id: errorRow
@@ -2201,14 +2308,29 @@ FloatingWindow {
                         anchors.rightMargin: 12
                         spacing: 8
 
+                        CopyButton {
+                            objectName: "copyErrorButton"
+                            Layout.alignment: Qt.AlignTop
+                            textToCopy: window.errorMessage
+                            tooltipText: "Copy error message to clipboard"
+                            iconSize: 13
+                            fillColor: "transparent"
+                            hoverColor: Qt.alpha(window.themeUrgent, 0.25)
+                            accentColor: window.themeUrgent
+                            textColor: window.themeUrgent
+                            onCopiedDone: window.refocusSurface()
+                        }
                         PlainText {
                             Layout.fillWidth: true
                             text: window.errorMessage
                             color: window.themeUrgent
                             font.pixelSize: 12
-                            wrapMode: Text.WordWrap
+                            wrapMode: Text.WrapAnywhere
+                            maximumLineCount: 6
+                            elide: Text.ElideRight
                         }
                         RemoteButton {
+                            Layout.alignment: Qt.AlignTop
                             iconText: "󰅖"
                             implicitWidth: 24
                             implicitHeight: 24
@@ -2218,7 +2340,10 @@ FloatingWindow {
                             accentColor: window.themeUrgent
                             textColor: window.themeUrgent
                             borderColor: "transparent"
-                            onTriggered: window.errorMessage = ""
+                            onTriggered: {
+                                window.errorMessage = ""
+                                window.refocusSurface()
+                            }
                         }
                     }
                 }
@@ -4217,10 +4342,25 @@ FloatingWindow {
                                                     Layout.fillWidth: true
                                                     text: (window.castAppClass ? ("[" + window.castAppClass + "] · ") : "")
                                                         + "H.264+AAC HLS → " + window.castStreamUrl
-                                                        + "  (browser: /preview)"
-                                                    color: window.themeMuted
-                                                    font.pixelSize: 10
+                                                    color: window.themeForeground
+                                                    font.pixelSize: 11
                                                     elide: Text.ElideMiddle
+                                                }
+                                                RemoteButton {
+                                                    objectName: "openBrowserPreviewButton"
+                                                    visible: window.castPreviewUrl.length > 0
+                                                    implicitHeight: 24
+                                                    implicitWidth: 96
+                                                    iconText: "󰖟"
+                                                    labelText: "Preview"
+                                                    iconSize: 12; labelSize: 10
+                                                    fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                    borderColor: window.surfaceBorder; accentColor: window.themeAccent
+                                                    textColor: window.themeForeground
+                                                    onTriggered: {
+                                                        Qt.openUrlExternally(window.castPreviewUrl)
+                                                        window.refocusSurface()
+                                                    }
                                                 }
                                             }
                                         }

@@ -9,6 +9,7 @@ Rectangle {
     id: btn
 
     property string textToCopy: ""
+    property var textProvider: null
     property string labelText: ""
     property string copiedLabelText: "Copied!"
     property string failedLabelText: "Copy failed"
@@ -32,7 +33,7 @@ Rectangle {
     signal copiedDone()
     signal copyFailed(string reason)
 
-    readonly property bool hasPayload: String(textToCopy || "").length > 0
+    readonly property bool hasPayload: (typeof textProvider === "function") || String(textToCopy || "").length > 0
     readonly property string effectiveTooltip: {
         if (copyState === "copied") return btn.copiedLabelText
         if (copyState === "failed") return btn.failedLabelText
@@ -79,7 +80,17 @@ Rectangle {
     }
 
     function triggerCopy() {
-        var payload = String(btn.textToCopy || "")
+        var payload = ""
+        try {
+            payload = (typeof btn.textProvider === "function")
+                ? String(btn.textProvider() || "")
+                : String(btn.textToCopy || "")
+        } catch (err) {
+            btn.copyState = "failed"
+            resetTimer.restart()
+            btn.copyFailed(String(err || "Payload provider failed"))
+            return
+        }
         if (payload.length === 0) return
         try {
             Quickshell.clipboardText = payload

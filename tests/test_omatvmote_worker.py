@@ -471,8 +471,30 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertIn('objectName: "castPortalButton"', win_src)
         self.assertIn('objectName: "fwAuthButton"', win_src)
         self.assertIn('objectName: "fwOpenPortButton"', win_src)
+        self.assertIn('objectName: "openBrowserPreviewButton"', win_src)
+        self.assertIn('objectName: "copyErrorButton"', win_src)
+        tb_src = (PLUGIN_ROOT / "ui" / "WindowTitleBar.qml").read_text(encoding="utf-8")
+        self.assertIn('objectName: "copyUxStateButton"', tb_src)
+        svc_src = (PLUGIN_ROOT / "Service.qml").read_text(encoding="utf-8")
+        self.assertIn("function uxState()", svc_src)
         self.assertLess(win_src.index("AboutPanel {"), win_src.index("ReadmePanel {"))
         self.assertLess(win_src.index('tab.about'), win_src.index('tab.readme'))
+
+    def test_tvos_airplay_video_compat_patch_and_preview_url(self) -> None:
+        mgr = worker_mod.AirPlayCastManager()
+        st = mgr.state()
+        self.assertIn("preview_url", st)
+        self.assertIn("stream_url", st)
+        self.assertIn("http_hits", st)
+        if worker_mod.PYATV_AVAILABLE:
+            from pyatv.protocols.airplay import player as airplay_player
+            from pyatv.protocols.airplay.channels import EventChannel
+            from pyatv.protocols.raop.protocols import airplayv2
+
+            self.assertTrue(getattr(EventChannel.handle_received, "_omatvmote_patched", False))
+            self.assertTrue(getattr(airplayv2.AirPlayV2.play_url, "_omatvmote_patched", False))
+            self.assertTrue(getattr(airplay_player.AirPlayPlayer._wait_for_media_to_end, "_omatvmote_patched", False))
+            self.assertTrue(getattr(airplay_player.timing_server, "_omatvmote_patched", False))
 
     def test_ufw_gate_validates_private_lan_subnet_and_port(self) -> None:
         gate_spec = importlib.util.spec_from_file_location(

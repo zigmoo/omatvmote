@@ -75,25 +75,311 @@ def _patch_srptools_compat() -> None:
 _patch_srptools_compat()
 
 
-def _patch_airplay_playback_info_compat() -> None:
-    """tvOS 27+ AirPlay2 compatibility shims for pyatv 0.18.0.
+MAX_TEXT_LEN = 2048
+DEFAULT_CAST_PORT = 8765
 
-    1. Keep the AirPlay2 RTSP session alive when tvOS 27+ returns HTTP 403 to pyatv's
-       post-/play GET /playback-info poll (after POST /play + POST /rate returned 200 OK).
-    2. Pin AirPlayPlayer's NTP TimingServer to UDP DEFAULT_CAST_PORT (8765) instead of
-       ephemeral port 0 so host firewalls (UFW) don't drop Apple TV clock-sync packets.
+AIRPLAY_RCS_CLIENT_TYPE_UUID = "A6B27562-B43A-4F2D-B75F-82391E250194"
+AIRPLAY_COMMAND_HEADERS = {
+    "User-Agent": "AirPlay/960.13.1",
+    "Content-Type": "application/x-apple-binary-plist",
+}
+
+
+def _patch_airplay_tvos_video_compat() -> None:
+    """Modern tvOS (18/26/27+) AirPlay 2 video compatibility shims for pyatv 0.18.0.
+
+    1. Implements the modern AirPlay 2 video play-queue protocol (upstream pyatv#2899):
+       PTP video SETUP -> EventChannel -> RECORD -> RTSP GET /info -> RCS SETUP
+       (type=130, controlType=1) -> POST /command (insertPlayQueueItem, setProperty,
+       setRate) -> feedback, falling back to legacy POST /play on older receivers.
+    2. Uses RTSP GET /info (rtsp.info()) first since tvOS 27+ returns HTTP 403 to
+       HTTP/1.1 GET /info and GET /playback-info.
+    3. Tracks EventChannel playbackState events so playback waits cleanly without
+       polling GET /playback-info on RCS sessions.
+    4. Pins legacy NTP TimingServer to UDP DEFAULT_CAST_PORT (8765) so host UFW
+       doesn't drop clock-sync packets on older receivers.
     """
     if not PYATV_AVAILABLE:
         return
     try:
         from contextlib import asynccontextmanager
+        from uuid import uuid4
         from pyatv import exceptions as atv_exceptions
+        from pyatv.auth.hap_channel import setup_channel
         from pyatv.protocols.airplay import player as airplay_player
-        from pyatv.protocols.raop.protocols import TimingServer
+        from pyatv.protocols.airplay.auth import verify_connection
+        from pyatv.protocols.airplay.channels import EventChannel
+        from pyatv.protocols.airplay.utils import decode_plist_body
+        from pyatv.protocols.raop.protocols import TimingServer, airplayv2
+        from pyatv.support.http import decode_bplist_from_body
 
+        # 1. Decode bplist events on EventChannel and dispatch to optional listener
+        orig_event_handle = EventChannel.handle_received
+        if not getattr(orig_event_handle, "_omatvmote_patched", False):
+            def _compat_event_handle(self) -> None:  # type: ignore[no-untyped-def]
+                listener = getattr(self, "_omatvmote_listener", None)
+                if listener is not None and getattr(self, "buffer", b""):
+                    buf = bytes(self.buffer)
+                    while buf:
+                        try:
+                            req, _, rest = self.parse_request(buf)
+                        except Exception:
+                            break
+                        if req is None:
+                            break
+                        buf = rest
+                        body = req.body if isinstance(req.body, bytes) else b""
+                        if body.startswith(b"bplist00"):
+                            try:
+                                outer = decode_plist_body(body)
+                                if isinstance(outer, dict):
+                                    params = outer.get("params")
+                                    nested = params.get("data") if isinstance(params, dict) else None
+                                    event = decode_plist_body(nested) if isinstance(nested, bytes) else outer
+                                    if isinstance(event, dict):
+                                        listener(event)
+                            except Exception:
+                                pass
+                return orig_event_handle(self)
+
+            _compat_event_handle._omatvmote_patched = True  # type: ignore[attr-defined]
+            EventChannel.handle_received = _compat_event_handle  # type: ignore[method-assign]
+
+        # 2. Modern AirPlayV2 PTP + RCS + POST /command play_url with legacy fallback
+        orig_v2_play_url = airplayv2.AirPlayV2.play_url
+        orig_v2_teardown = airplayv2.AirPlayV2.teardown
+        if not getattr(orig_v2_play_url, "_omatvmote_patched", False):
+            def _compat_v2_teardown(self) -> None:  # type: ignore[no-untyped-def]
+                ev = getattr(self, "_omatvmote_media_ended", None)
+                if ev is not None:
+                    ev.set()
+                return orig_v2_teardown(self)
+
+            async def _compat_v2_play_url(self, timing_server_port: int, url: str, position: float = 0.0):  # type: ignore[no-untyped-def]
+                self._omatvmote_rcs_active = False
+                self._omatvmote_rcs_stream_id = None
+                self._omatvmote_media_ended = asyncio.Event()
+                item_uuid = str(uuid4()).upper()
+
+                if self._verifier is None:
+                    self._verifier = await verify_connection(
+                        self.context.credentials, self.rtsp.connection
+                    )
+
+                local_ip = self.rtsp.connection.local_ip
+                peer = {
+                    "ID": self.uuid.upper(),
+                    "Addresses": [local_ip],
+                    "DeviceType": 0,
+                    "SupportsClockPortMatchingOverride": True,
+                }
+                try:
+                    setup_resp = await self.rtsp.setup(
+                        body={
+                            "timingProtocol": "PTP",
+                            "timingPeerInfo": peer,
+                            "timingPeerList": [peer],
+                            "sessionUUID": str(uuid4()).upper(),
+                            "sessionCorrelationUUID": self.uuid.upper(),
+                            "updateSessionRequest": False,
+                            "statsCollectionEnabled": False,
+                            "isMultiSelectAirPlay": False,
+                            "deviceID": "AA:BB:CC:DD:EE:FF",
+                            "macAddress": "AA:BB:CC:DD:EE:FF",
+                            "model": "iPhone14,3",
+                            "name": "OmaTVMote",
+                            "osName": "iPhone OS",
+                            "osVersion": "16.5",
+                            "osBuildVersion": "20F66",
+                            "sourceVersion": "690.7.1",
+                        }
+                    )
+                except atv_exceptions.HttpError:
+                    # Older AirPlay 2 receivers without PTP video setup fall back cleanly
+                    return await orig_v2_play_url(self, timing_server_port, url, position)
+
+                setup_dict = decode_bplist_from_body(setup_resp) or {}
+                event_port = int(setup_dict.get("eventPort") or 0)
+                if event_port:
+                    retries = 5
+                    transport = None
+                    protocol = None
+                    while transport is None:
+                        try:
+                            transport, protocol = await setup_channel(
+                                EventChannel,
+                                self._verifier,
+                                self.rtsp.connection.remote_ip,
+                                event_port,
+                                airplayv2.EVENTS_SALT,
+                                airplayv2.EVENTS_READ_INFO,
+                                airplayv2.EVENTS_WRITE_INFO,
+                            )
+                        except ConnectionRefusedError:
+                            retries -= 1
+                            if retries == 0:
+                                raise
+                            await asyncio.sleep(0.5)
+
+                    def _on_event(ev: Dict[str, Any]) -> None:
+                        if ev.get("type") == "playbackState" and ev.get("name") == "stopped":
+                            self._omatvmote_media_ended.set()
+
+                    if protocol is not None:
+                        protocol._omatvmote_listener = _on_event  # type: ignore[attr-defined]
+                    self.event_channel = transport
+
+                await self.rtsp.record()
+
+                # Read psi via RTSP GET /info (required on tvOS 27+), falling back to HTTP GET /info
+                psi = ""
+                try:
+                    info = await self.rtsp.info()
+                    if isinstance(info, dict):
+                        psi = str(info.get("psi") or "")
+                except Exception:
+                    psi = ""
+                if not psi:
+                    try:
+                        raw_info = await self.rtsp.connection.get("/info", allow_error=True)
+                        if raw_info.code == 200 and raw_info.body:
+                            parsed_info = decode_bplist_from_body(raw_info) or {}
+                            psi = str(parsed_info.get("psi") or "")
+                    except Exception:
+                        psi = ""
+
+                rcs_stream_id: Optional[int] = None
+                if psi:
+                    try:
+                        rcs_resp = await self.rtsp.setup(
+                            body={
+                                "streams": [
+                                    {
+                                        "type": 130,
+                                        "controlType": 1,
+                                        "channelID": f"{psi}-RCS-1",
+                                        "clientUUID": str(uuid4()).upper(),
+                                        "clientTypeUUID": AIRPLAY_RCS_CLIENT_TYPE_UUID,
+                                    }
+                                ]
+                            }
+                        )
+                        rcs_dict = decode_bplist_from_body(rcs_resp) or {}
+                        streams = rcs_dict.get("streams") or []
+                        if streams and isinstance(streams[0], dict):
+                            rcs_stream_id = int(streams[0].get("streamID") or 1)
+                    except Exception:
+                        rcs_stream_id = None
+
+                if rcs_stream_id is not None:
+                    self._omatvmote_rcs_stream_id = rcs_stream_id
+                    self._omatvmote_rcs_active = True
+
+                    async def _send_cmd(command: Dict[str, Any]) -> Any:
+                        headers = dict(AIRPLAY_COMMAND_HEADERS)
+                        headers["X-Apple-StreamID"] = str(rcs_stream_id)
+                        inner = plistlib.dumps(command, fmt=plistlib.FMT_BINARY)
+                        return await self.rtsp.connection.post(
+                            "/command",
+                            headers=headers,
+                            body=plistlib.dumps({"params": {"data": inner}}, fmt=plistlib.FMT_BINARY),
+                            allow_error=True,
+                        )
+
+                    queue_item = {
+                        "uuid": item_uuid,
+                        "Content-Location": url,
+                        "mediaType": "file",
+                        "IsTLSEnabled": url.startswith("https://"),
+                        "playbackRestrictions": 0,
+                        "referenceRestrictions": 2,
+                        "supportsIntegratedTimeline": False,
+                        "snapTimeToPausePlayback": False,
+                        "clientBundleID": "dev.pyatv",
+                        "clientProcName": "pyatv",
+                        "playerLoggingID": "P/ATV",
+                        "playerItemLoggingID": "I/PYATV.01",
+                        "Start-Position": {
+                            "flags": 1,
+                            "value": int(position),
+                            "epoch": 0,
+                            "timescale": 1,
+                        },
+                    }
+                    resp = await _send_cmd({"type": "insertPlayQueueItem", "item": queue_item})
+                    if resp.code == 200:
+                        await _send_cmd(
+                            {
+                                "type": "setProperty",
+                                "property": "isInterestedInDateRange",
+                                "value": True,
+                                "item": {"uuid": item_uuid},
+                            }
+                        )
+                        await _send_cmd({"type": "setRate", "rate": 1.0})
+                        await self.start_feedback()
+                    return resp
+
+                # Receiver did not offer an RCS stream: fall back to legacy POST /play on the active session
+                legacy_body = {
+                    "Content-Location": url,
+                    "Start-Position-Seconds": position,
+                    "uuid": self.uuid,
+                    "streamType": 1,
+                    "mediaType": "file",
+                    "mightSupportStorePastisKeyRequests": True,
+                    "playbackRestrictions": 0,
+                    "secureConnectionMs": 22,
+                    "volume": 1.0,
+                    "infoMs": 122,
+                    "connectMs": 18,
+                    "authMs": 0,
+                    "bonjourMs": 0,
+                    "referenceRestrictions": 3,
+                    "SenderMACAddress": "AA:BB:CC:DD:EE:FF",
+                    "model": "iPhone14,3",
+                    "postAuthMs": 0,
+                    "clientBundleID": "dev.pyatv.GPU",
+                    "clientProcName": "dev.pyatv.GPU",
+                    "osBuildVersion": "20G1116",
+                    "rate": 1.0,
+                }
+                resp = await self.rtsp.connection.post(
+                    "/play",
+                    headers=airplayv2.HEADERS,
+                    body=plistlib.dumps(legacy_body, fmt=plistlib.FMT_BINARY),
+                    allow_error=True,
+                )
+                await self.rtsp.exchange("PUT", uri="/setProperty?isInterestedInDateRange", body={"value": True})
+                await self.rtsp.exchange("PUT", uri="/setProperty?actionAtItemEnd", body={"value": 0})
+                await self.rtsp.exchange("POST", uri="/rate?value=1.000000")
+                await self.start_feedback()
+                return resp
+
+            _compat_v2_play_url._omatvmote_patched = True  # type: ignore[attr-defined]
+            airplayv2.AirPlayV2.play_url = _compat_v2_play_url  # type: ignore[method-assign]
+            airplayv2.AirPlayV2.teardown = _compat_v2_teardown  # type: ignore[method-assign]
+
+        # 3. Wait for EventChannel media-end on RCS sessions (never poll /playback-info)
         orig_wait = airplay_player.AirPlayPlayer._wait_for_media_to_end
         if not getattr(orig_wait, "_omatvmote_patched", False):
             async def _compat_wait_for_media_to_end(self) -> None:  # type: ignore[no-untyped-def]
+                sp = getattr(self, "stream_protocol", None)
+                if getattr(sp, "_omatvmote_rcs_active", False):
+                    ended_ev = getattr(sp, "_omatvmote_media_ended", None)
+                    conn = getattr(getattr(self, "rtsp", None), "connection", None)
+                    while True:
+                        if ended_ev is not None and ended_ev.is_set():
+                            return
+                        if conn is not None and getattr(conn, "transport", None) is None:
+                            return
+                        if ended_ev is not None:
+                            try:
+                                await asyncio.wait_for(ended_ev.wait(), timeout=1.0)
+                                return
+                            except asyncio.TimeoutError:
+                                continue
+                        await asyncio.sleep(1.0)
                 try:
                     await orig_wait(self)
                     return
@@ -107,6 +393,7 @@ def _patch_airplay_playback_info_compat() -> None:
             _compat_wait_for_media_to_end._omatvmote_patched = True  # type: ignore[attr-defined]
             airplay_player.AirPlayPlayer._wait_for_media_to_end = _compat_wait_for_media_to_end  # type: ignore[method-assign]
 
+        # 4. Pin legacy NTP TimingServer to UDP DEFAULT_CAST_PORT (8765)
         if not getattr(airplay_player.timing_server, "_omatvmote_patched", False):
             @asynccontextmanager
             async def _fixed_port_timing_server(rtsp):  # type: ignore[no-untyped-def]
@@ -131,10 +418,7 @@ def _patch_airplay_playback_info_compat() -> None:
         pass
 
 
-_patch_airplay_playback_info_compat()
-
-MAX_TEXT_LEN = 2048
-DEFAULT_CAST_PORT = 8765
+_patch_airplay_tvos_video_compat()
 
 
 def validate_cast_target(target: str) -> str:
@@ -585,6 +869,7 @@ class AirPlayCastManager:
         self.audio: bool = False
         self.port: int = DEFAULT_CAST_PORT
         self.stream_url: str = ""
+        self.preview_url: str = ""
         self.hls_dir: Path = resolve_hls_dir()
         self._gsr_proc: Any = None
         self._ffmpeg_proc: Any = None
@@ -619,6 +904,7 @@ class AirPlayCastManager:
             "codec": "H.264 HLS",
             "port": self.port,
             "stream_url": self.stream_url if alive else "",
+            "preview_url": self.preview_url if alive else "",
             "http_hits": list(self._http_hits[-10:]) if alive else [],
         }
 
@@ -639,20 +925,60 @@ class AirPlayCastManager:
         hls_dir = self.hls_dir
 
         async def handle_preview(request: Any) -> Any:
-            html = (
-                "<!doctype html><html><head><meta charset='utf-8'><title>OmaTVMote AirPlay Preview</title>"
-                "<style>body{margin:0;background:#111;color:#eee;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh}"
-                "video{max-width:96vw;max-height:86vh;background:#000;border:1px solid #333;border-radius:8px}"
-                "p{font-size:12px;color:#9ca3af;margin:8px 0 0}</style>"
-                "<script src='https://cdn.jsdelivr.net/npm/hls.js@1'></script></head><body>"
-                "<video id='v' controls autoplay muted playsinline></video>"
-                "<p>Live HLS preview: /stream.m3u8</p>"
-                "<script>const v=document.getElementById('v'),u='/stream.m3u8';"
-                "if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=u;v.play().catch(()=>{});}"
-                "else if(window.Hls&&Hls.isSupported()){const h=new Hls({lowLatencyMode:true});h.loadSource(u);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));}"
+            import html as _html
+
+            title_text = _html.escape(self.source_name or self.label or "Live AirPlay Cast")
+            type_text = _html.escape(self.source_type or "Live")
+            meta_parts = [p for p in [
+                self.resolution,
+                f"{self.fps} fps",
+                "Audio ON" if self.audio else "Audio OFF",
+                self.monitor,
+                f"WS {self.workspace}" if self.workspace else "",
+            ] if p]
+            meta_text = _html.escape(" · ".join(meta_parts))
+            page = (
+                "<!doctype html><html><head><meta charset='utf-8'>"
+                f"<title>OmaTVMote Preview · {title_text}</title>"
+                "<style>"
+                "*{box-sizing:border-box}"
+                "body{margin:0;background:#0e1015;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;"
+                "display:flex;flex-direction:column;height:100vh;padding:14px;gap:10px}"
+                ".hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;"
+                "background:#171b24;border:1px solid #2b3242;border-radius:8px;font-size:12px}"
+                ".badge{background:rgba(34,197,94,.18);color:#22c55e;border:1px solid #22c55e;border-radius:4px;"
+                "padding:2px 7px;font-weight:700;font-size:10px;text-transform:uppercase}"
+                ".title{font-weight:600;color:#f3f4f6}.meta{color:#9ca3af;margin-left:auto}"
+                ".stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#000;"
+                "border:1px solid #2b3242;border-radius:8px;overflow:hidden}"
+                "video{width:100%;height:100%;object-fit:contain;background:#000}"
+                ".ftr{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#9ca3af}"
+                "#st{color:#93c5aa}"
+                "</style>"
+                "<script src='https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js'></script></head><body>"
+                f"<div class='hdr'><span class='badge'>{type_text}</span>"
+                f"<span class='title'>{title_text}</span>"
+                f"<span class='meta'>{meta_text}</span></div>"
+                "<div class='stage'><video id='v' controls autoplay muted playsinline></video></div>"
+                "<div class='ftr'><span id='st'>Connecting to /stream.m3u8…</span>"
+                "<span>Chromium HLS Preview · OmaTVMote</span></div>"
+                "<script>"
+                "const v=document.getElementById('v'),st=document.getElementById('st'),u='/stream.m3u8';"
+                "if(window.Hls&&Hls.isSupported()){"
+                "  const h=new Hls({lowLatencyMode:true,liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,backBufferLength:8});"
+                "  h.loadSource(u);h.attachMedia(v);"
+                "  h.on(Hls.Events.MANIFEST_PARSED,()=>{st.textContent='Live HLS playing (muted by browser autoplay — unmute in controls)';v.play().catch(()=>{});});"
+                "  h.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal){st.textContent='Recovering stream ('+d.type+')…';"
+                "    if(d.type===Hls.ErrorTypes.NETWORK_ERROR)setTimeout(()=>h.startLoad(),1000);"
+                "    else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();}});"
+                "}else if(v.canPlayType('application/vnd.apple.mpegurl')){"
+                "  v.src=u;st.textContent='Native HLS playing';v.play().catch(()=>{});"
+                "}else{"
+                "  st.textContent='hls.js unavailable (offline?) — play /stream.m3u8 in mpv or vlc';"
+                "}"
                 "</script></body></html>"
             )
-            return web.Response(text=html, content_type="text/html")
+            return web.Response(text=page, content_type="text/html")
 
         async def handle_hls(request: Any) -> Any:
             fname = Path(request.match_info.get("name", "")).name
@@ -980,6 +1306,7 @@ class AirPlayCastManager:
         self.audio = bool(audio)
         self.port = port
         self.stream_url = f"http://{lan_ip}:{port}/stream.m3u8"
+        self.preview_url = f"http://{lan_ip}:{port}/preview"
         return self.state()
 
     async def stop(self) -> Dict[str, Any]:
@@ -1021,6 +1348,7 @@ class AirPlayCastManager:
         self.workspace = ""
         self.resolution = ""
         self.stream_url = ""
+        self.preview_url = ""
         return self.state()
 MAX_URL_LEN = 2048
 MAX_HOSTS = 32

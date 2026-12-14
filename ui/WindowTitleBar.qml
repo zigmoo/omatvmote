@@ -16,10 +16,12 @@ Rectangle {
     property color mutedColor: "#9aa5b4"
     property color hoverColor: "#323b4c"
     property color accentColor: "#93c5aa"
+    property var copyStateProvider: null
 
     signal moveRequested()
     signal minimizeRequested()
     signal closeRequested()
+    signal stateCopied()
 
     RowLayout {
         anchors.fill: parent
@@ -103,6 +105,25 @@ Rectangle {
                 onPressed: root.moveRequested()
                 onDoubleClicked: root.minimizeRequested()
             }
+        }
+
+        CopyButton {
+            objectName: "copyUxStateButton"
+            visible: typeof root.copyStateProvider === "function"
+            Layout.alignment: Qt.AlignVCenter
+            implicitHeight: 26
+            textProvider: root.copyStateProvider
+            labelText: "State"
+            copiedLabelText: "Copied JSON"
+            tooltipText: "Copy full UX state JSON snapshot (errors, active tab, device, cast, firewall)"
+            iconSize: 12
+            labelSize: 10
+            fillColor: Qt.alpha(root.hoverColor, 0.45)
+            hoverColor: root.hoverColor
+            borderColor: Qt.alpha(root.mutedColor, 0.30)
+            accentColor: root.accentColor
+            textColor: root.textColor
+            onCopiedDone: root.stateCopied()
         }
 
         ToolButton {

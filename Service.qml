@@ -64,6 +64,7 @@ Scope {
         function castPortal(): void { panel.startCast("portal", "Hyprland Window (Portal)") }
         function castTarget(target: string, label: string): void { panel.startCast(target, label || target) }
         function stopCast(): void { panel.stopCast() }
+        function uxState(): string { return panel.buildUxStateJson() }
         function castSources(): string {
             return JSON.stringify({
                 lanIp: panel.castLanIp,
@@ -74,6 +75,7 @@ Scope {
                 sourceName: panel.castSourceName,
                 resolution: panel.castResolution,
                 streamUrl: panel.castStreamUrl,
+                previewUrl: panel.castPreviewUrl,
                 httpHits: panel.castHttpHits,
                 sources: panel.castSources
             })
@@ -86,6 +88,7 @@ Scope {
                 commands: [
                     { name: "help", args: [], returns: "json", summary: "List all IPC commands and schemas" },
                     { name: "status", args: [], returns: "json", summary: "Live window, connection, remote profile, pairing, playback, and keyboard status" },
+                    { name: "uxState", args: [], returns: "json", summary: "Complete diagnostic UX state JSON snapshot (matching the titlebar State copy button)" },
                     { name: "devices", args: [], returns: "json", summary: "List discovered LAN Apple TV, HomePod, Mac, and AirPlay devices" },
                     { name: "deviceInfo", args: [], returns: "json", summary: "Full hardware/software telemetry and feature matrix for the active device" },
                     { name: "open", args: [], returns: "void", summary: "Show the floating OmaTVMote remote window" },
