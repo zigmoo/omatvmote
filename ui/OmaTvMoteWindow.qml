@@ -81,6 +81,7 @@ FloatingWindow {
     property bool connected: false
     property bool connecting: false
     property bool scanning: false
+    property bool refreshing: false
     property bool keyboardRemoteMode: true
     property string padMode: "dpad" // dpad | touchpad
     property string inputActionMode: "SingleTap" // SingleTap | DoubleTap | Hold
@@ -566,6 +567,7 @@ FloatingWindow {
             var cmd = String(msg.cmd || "")
             if (cmd === "scan") scanning = false
             if (cmd === "connect") connecting = false
+            if (cmd === "refresh") refreshing = false
             if (cmd === "about") loadingAbout = false
             if (cmd === "readme") loadingReadme = false
 
@@ -614,6 +616,8 @@ FloatingWindow {
                     prefs.lastAddress = String(activeDevice.address)
                     addSavedHost(activeDevice.address)
                     statusMessage = "Connected to " + (activeDevice.name || activeDevice.address)
+                } else if (cmd === "refresh" && activeDevice) {
+                    statusMessage = "Refreshed " + (activeDevice.name || activeDevice.address || "device")
                 }
             } else if (cmd === "disconnect") {
                 connected = false
@@ -748,7 +752,14 @@ FloatingWindow {
     }
 
     function refreshDevice() {
-        if (connected) sendWorkerCommand({ cmd: "refresh" })
+        refocusSurface()
+        statusMessage = connected ? "Refreshing device & LAN list…" : "Scanning LAN devices…"
+        if (connected) {
+            refreshing = true
+            sendWorkerCommand({ cmd: "refresh" })
+            if (isFeatureSupported("AppList")) loadApps()
+            if (isFeatureSupported("AccountList")) loadAccounts()
+        }
         scanDevices()
     }
 
@@ -1769,7 +1780,7 @@ FloatingWindow {
 
                             RemoteButton {
                                 iconText: "󰑐"
-                                labelText: window.t("action.refresh")
+                                labelText: (window.refreshing || window.scanning) ? "Refreshing…" : window.t("action.refresh")
                                 implicitHeight: 26
                                 iconSize: 12
                                 labelSize: 10

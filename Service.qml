@@ -46,6 +46,7 @@ Scope {
         function tab(name: string): void { root.openTab(name) }
         function connect(host: string): void { panel.connectToAddress(host) }
         function disconnect(): void { panel.disconnectDevice() }
+        function refresh(): void { panel.refreshDevice() }
         function scan(): void { panel.scanDevices() }
         function send(action: string): void { panel.sendRemoteAction(action, "SingleTap") }
         function sendAction(action: string, mode: string): void {
@@ -75,6 +76,7 @@ Scope {
                     { name: "toggle", args: [], returns: "void", summary: "Toggle window visibility" },
                     { name: "tab", args: ["remote|apps|stream|devices|info|config|about|readme"], returns: "void", summary: "Open and switch to a tab/subtab" },
                     { name: "scan", args: [], returns: "void", summary: "Trigger Avahi + pyatv LAN discovery" },
+                    { name: "refresh", args: [], returns: "void", summary: "Full refresh of the active connected device (name, telemetry, state, apps/accounts) and LAN device list" },
                     { name: "connect", args: ["<ip-or-host>"], returns: "void", summary: "Connect to an Apple TV or AirPlay device" },
                     { name: "disconnect", args: [], returns: "void", summary: "Disconnect from the current device" },
                     { name: "send", args: ["<action>"], returns: "void", summary: "Send SingleTap remote action (up, down, left, right, select, menu, top_menu, home, home_hold, control_center, play_pause, play, pause, stop, next, previous, skip_backward, skip_forward, guide, screensaver, channel_up, channel_down)" },
