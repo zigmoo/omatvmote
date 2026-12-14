@@ -26,6 +26,7 @@ ScrollView {
 
     signal refreshRequested()
     signal openDevicesRequested()
+    signal refocusRequested()
 
     readonly property var specs: activeDevice && activeDevice.specs ? activeDevice.specs : ({})
     readonly property var details: activeDevice && activeDevice.details ? activeDevice.details : ({})
@@ -109,6 +110,17 @@ ScrollView {
             parts.push(k + "=" + String(propsObj[k]))
         }
         return parts.join("  ·  ")
+    }
+
+    function deviceInfoJson() {
+        if (!activeDevice) return ""
+        return JSON.stringify({
+            capturedAt: new Date().toISOString(),
+            pyatvVersion: pyatvVersion,
+            connected: connected,
+            device: activeDevice,
+            features: featuresMap
+        }, null, 2)
     }
 
     function featureEntries() {
@@ -296,6 +308,19 @@ ScrollView {
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
                     }
+                }
+
+                CopyButton {
+                    objectName: "copyDeviceInfoJsonButton"
+                    labelText: "Copy JSON"
+                    copiedLabelText: "Copied!"
+                    textToCopy: infoScroll.deviceInfoJson()
+                    fillColor: infoScroll.surfaceRaised
+                    hoverColor: infoScroll.surfaceHover
+                    accentColor: infoScroll.themeAccent
+                    textColor: infoScroll.themeForeground
+                    borderColor: infoScroll.surfaceBorder
+                    onCopiedDone: infoScroll.refocusRequested()
                 }
 
                 RemoteButton {

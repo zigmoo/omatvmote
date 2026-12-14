@@ -148,6 +148,18 @@ FloatingWindow {
     readonly property string deviceModel: activeDevice && activeDevice.model_str ? String(activeDevice.model_str) : ""
     readonly property var deviceSpecs: activeDevice && activeDevice.specs ? activeDevice.specs : null
     readonly property string deviceGeneration: deviceSpecs && deviceSpecs.generation ? String(deviceSpecs.generation) : deviceModel
+    readonly property bool isHomePodDevice: !!(activeDevice && activeDevice.category === "homepod")
+    readonly property bool isModernTvOsDevice: !!(activeDevice && !isHomePodDevice && ((deviceSpecs && deviceSpecs.supports_tvos_companion) || activeDevice.os === "TvOS"))
+    readonly property bool isLegacyAtvDevice: !!(activeDevice && !isHomePodDevice && !isModernTvOsDevice)
+    readonly property bool companionPaired: {
+        if (!activeDevice || !activeDevice.services) return false
+        for (var i = 0; i < activeDevice.services.length; i++) {
+            var s = activeDevice.services[i]
+            if (s.protocol === "Companion" && s.paired) return true
+        }
+        return false
+    }
+    readonly property bool needsCompanionPairing: connected && isModernTvOsDevice && !companionPaired
     readonly property string deviceSpecsSummary: {
         if (!activeDevice) return ""
         var parts = []
@@ -588,9 +600,11 @@ FloatingWindow {
                 pairingActive = false
                 pairingGeneratedPin = ""
                 statusMessage = data.paired
-                    ? ("Paired " + (data.name || "Apple TV") + " (" + (data.protocol || "") + ")")
+                    ? ("Paired " + (data.name || "Apple TV") + " (" + (data.protocol || "") + ") — reconnecting…")
                     : "Pairing did not complete"
                 scanDevices()
+                if (data.paired && (data.address || deviceAddress))
+                    connectToAddress(data.address || deviceAddress)
             } else if (cmd === "pair_cancel") {
                 pairingActive = false
                 pairingGeneratedPin = ""
@@ -652,6 +666,9 @@ FloatingWindow {
         if (!clean && !identifier) return
         connecting = true
         errorMessage = ""
+        featuresMap = ({})
+        volumeAvailable = false
+        padMode = "dpad"
         if (clean) addSavedHost(clean)
         sendWorkerCommand({ cmd: "connect", address: clean, identifier: String(identifier || "") })
     }
@@ -1676,13 +1693,30 @@ FloatingWindow {
                             }
                         }
 
-                        // Selected Apple TV Generation & Hardware Specs Subtitle
-                        PlainText {
+                        // Selected Apple TV Generation & Hardware Specs Subtitle + Click-to-Copy
+                        RowLayout {
                             Layout.fillWidth: true
                             visible: window.connected && window.deviceSpecsSummary.length > 0
-                            text: window.deviceSpecsSummary + (window.lastActionFeedback ? ("  ·  " + window.lastActionFeedback) : "")
-                            color: Qt.alpha(window.themeForeground, 0.72)
-                            font.pixelSize: 11
+                            spacing: 6
+
+                            CopyButton {
+                                objectName: "copyDeviceSpecsButton"
+                                textToCopy: (window.deviceName ? (window.deviceName + " · " + window.deviceAddress + " · ") : "") + window.deviceSpecsSummary
+                                iconSize: 12
+                                fillColor: "transparent"
+                                hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent
+                                textColor: Qt.alpha(window.themeForeground, 0.72)
+                                borderColor: "transparent"
+                                onCopiedDone: window.refocusSurface()
+                            }
+
+                            PlainText {
+                                Layout.fillWidth: true
+                                text: window.deviceSpecsSummary + (window.lastActionFeedback ? ("  ·  " + window.lastActionFeedback) : "")
+                                color: Qt.alpha(window.themeForeground, 0.72)
+                                font.pixelSize: 11
+                            }
                         }
                     }
                 }
@@ -2093,7 +2127,7 @@ FloatingWindow {
                     }
 
                     // =====================================================
-                    // TAB 0: REMOTE CONTROL SURFACE
+                    // TAB 0: REMOTE CONTROL SURFACE (GENERATION-ADAPTIVE)
                     // =====================================================
                     ScrollView {
                         id: remoteScroll
@@ -2101,46 +2135,171 @@ FloatingWindow {
                         clip: true
                         contentWidth: availableWidth
 
-                        RowLayout {
-                            width: parent.width
-                            spacing: 14
-                            anchors.margins: 14
+                        ColumnLayout {
+                            width: parent.width - 28
+                            x: 14
+                            y: 10
+                            spacing: 10
 
-                            // ---- Left Column: Clickpad / Touchpad + System Buttons
-                            ColumnLayout {
-                                Layout.preferredWidth: 290
-                                Layout.margins: 14
-                                Layout.rightMargin: 0
-                                Layout.alignment: Qt.AlignTop
-                                spacing: 10
+                            // Inline Companion Pairing Callout for Unpaired tvOS 4K / HD Apple TVs
+                            Rectangle {
+                                id: companionPairBanner
+                                objectName: "companionPairBanner"
+                                Layout.fillWidth: true
+                                visible: window.needsCompanionPairing
+                                implicitHeight: cpBannerCol.implicitHeight + 16
+                                radius: 10
+                                color: Qt.alpha(window.themeWarning, 0.14)
+                                border.color: Qt.alpha(window.themeWarning, 0.55)
 
-                                // Pad mode toggle (D-Pad vs Touchpad) + Press Mode (Tap / 2x / Hold)
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
+                                ColumnLayout {
+                                    id: cpBannerCol
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 8
 
-                                    RemoteButton {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        iconText: "󰑔"
-                                        labelText: window.t("remote.dpad")
-                                        active: window.padMode === "dpad"
-                                        implicitHeight: 28; iconSize: 13; labelSize: 11
-                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
-                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                        onTriggered: window.padMode = "dpad"
+                                        spacing: 8
+
+                                        PlainText {
+                                            text: "󰌷"
+                                            color: window.themeWarning
+                                            font.pixelSize: 15
+                                        }
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.WordWrap
+                                            color: window.themeForeground
+                                            font.pixelSize: 11
+                                            text: "Companion pairing is required on " + (window.deviceName || "this Apple TV")
+                                                + " (" + (window.deviceGeneration || "tvOS") + ") to unlock Siri Remote D-Pad, Touchpad, TV/Home, Control Center, Power, Apps & Live Keyboard."
+                                        }
+                                        RemoteButton {
+                                            visible: !window.pairingActive
+                                            iconText: "󰌷"
+                                            labelText: "Pair Companion Now"
+                                            emphasized: true
+                                            implicitHeight: 28; iconSize: 12; labelSize: 11
+                                            fillColor: window.themeWarning; hoverColor: window.surfaceHover
+                                            accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.themeWarning
+                                            onTriggered: window.startPairing(window.deviceAddress, "Companion")
+                                        }
                                     }
-                                    RemoteButton {
+
+                                    // Inline 4-digit PIN entry right on the Remote tab when pairing is active
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        iconText: "󰟋"
-                                        labelText: window.t("remote.touchpad")
-                                        active: window.padMode === "touchpad"
-                                        featureSupported: window.isFeatureSupported("Swipe") || window.isFeatureSupported("Click")
-                                        implicitHeight: 28; iconSize: 13; labelSize: 11
-                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
-                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                        onTriggered: window.padMode = "touchpad"
+                                        visible: window.pairingActive
+                                        spacing: 6
+
+                                        PlainText {
+                                            text: window.pairingDeviceProvidesPin
+                                                ? "Enter 4-digit PIN on TV:"
+                                                : ("Enter PIN " + window.pairingGeneratedPin + " on TV:")
+                                            color: window.themeAccent
+                                            font.pixelSize: 11; font.bold: true
+                                        }
+                                        TextField {
+                                            id: remotePairPinInput
+                                            Layout.preferredWidth: 140
+                                            visible: window.pairingDeviceProvidesPin
+                                            placeholderText: "4-digit PIN"
+                                            color: window.themeForeground
+                                            placeholderTextColor: window.themeMuted
+                                            font.pixelSize: 12
+                                            background: Rectangle {
+                                                radius: 6; color: window.surfaceRaised
+                                                border.color: remotePairPinInput.activeFocus ? window.themeAccent : window.surfaceBorder
+                                            }
+                                            Keys.onEscapePressed: function(event) { window.refocusSurface(); event.accepted = true }
+                                            onAccepted: { window.finishPairing(text); text = ""; window.refocusSurface() }
+                                        }
+                                        RemoteButton {
+                                            iconText: "󰄬"; labelText: "Finish Pairing"
+                                            emphasized: true
+                                            implicitHeight: 28; iconSize: 12; labelSize: 11
+                                            fillColor: window.themeAccent; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                            onTriggered: { window.finishPairing(remotePairPinInput.text); remotePairPinInput.text = ""; window.refocusSurface() }
+                                        }
+                                        RemoteButton {
+                                            labelText: "Cancel"
+                                            implicitHeight: 28; labelSize: 11
+                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                            accentColor: window.themeUrgent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: { remotePairPinInput.text = ""; window.cancelPairing(); window.refocusSurface() }
+                                        }
                                     }
                                 }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 14
+
+                                // ---- Left Column: Generation-Aware Clickpad / Touchpad + System Buttons
+                                ColumnLayout {
+                                    visible: !window.isHomePodDevice
+                                    Layout.preferredWidth: 290
+                                    Layout.alignment: Qt.AlignTop
+                                    spacing: 10
+
+                                    // Generation remote profile pill
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 26
+                                        radius: 6
+                                        color: window.surfaceBase
+                                        border.color: window.surfaceBorder
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 8; anchors.rightMargin: 8
+                                            PlainText {
+                                                text: window.isModernTvOsDevice
+                                                    ? "󰠹  Siri Remote · tvOS (Companion)"
+                                                    : "󰑔  Apple Remote · Gen 2/3 (DMAP)"
+                                                color: window.isModernTvOsDevice ? window.themeAccent : Qt.alpha(window.themeForeground, 0.82)
+                                                font.pixelSize: 10; font.bold: true
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            PlainText {
+                                                visible: window.isModernTvOsDevice
+                                                text: window.companionPaired ? "Paired ✓" : "Unpaired"
+                                                color: window.companionPaired ? window.themeAccent : window.themeWarning
+                                                font.pixelSize: 10; font.bold: true
+                                            }
+                                        }
+                                    }
+
+                                    // Pad mode toggle (D-Pad vs Touchpad — shown on modern tvOS Siri Remote)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: !window.isLegacyAtvDevice
+                                        spacing: 6
+
+                                        RemoteButton {
+                                            Layout.fillWidth: true
+                                            iconText: "󰑔"
+                                            labelText: window.t("remote.dpad")
+                                            active: window.padMode === "dpad"
+                                            implicitHeight: 28; iconSize: 13; labelSize: 11
+                                            fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: window.padMode = "dpad"
+                                        }
+                                        RemoteButton {
+                                            Layout.fillWidth: true
+                                            iconText: "󰟋"
+                                            labelText: window.t("remote.touchpad")
+                                            active: window.padMode === "touchpad"
+                                            featureSupported: window.isFeatureSupported("Swipe") || window.isFeatureSupported("Click")
+                                            implicitHeight: 28; iconSize: 13; labelSize: 11
+                                            fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: window.padMode = "touchpad"
+                                        }
+                                    }
 
                                 // Siri Clickpad / Touchpad Deck
                                 Rectangle {
@@ -2349,12 +2508,11 @@ FloatingWindow {
                                     }
                                 }
 
-                                // Primary Navigation Buttons (Menu, Top Menu, Home, Home Hold)
-                                GridLayout {
+                                // Legacy Apple TV (Gen 2 / 3) System Deck: clean Menu + Main Menu
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    columns: 2
-                                    columnSpacing: 8
-                                    rowSpacing: 8
+                                    visible: window.isLegacyAtvDevice
+                                    spacing: 8
 
                                     RemoteButton {
                                         Layout.fillWidth: true
@@ -2368,22 +2526,42 @@ FloatingWindow {
                                     }
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰋜"; labelText: window.t("remote.home")
+                                        iconText: "󰋜"; labelText: window.t("remote.topMenu")
+                                        highlighted: window.flashAction === "top_menu"
+                                        featureSupported: window.isFeatureSupported("TopMenu")
+                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                        onTriggered: window.sendRemoteAction("top_menu")
+                                    }
+                                }
+
+                                // Modern tvOS Siri Remote System Deck (Apple TV HD 4th Gen & 4K 1st–3rd Gen)
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    visible: !window.isLegacyAtvDevice
+                                    columns: 2
+                                    columnSpacing: 8
+                                    rowSpacing: 8
+
+                                    RemoteButton {
+                                        Layout.fillWidth: true
+                                        iconText: "󰍜"; labelText: "Back / Menu"
+                                        highlighted: window.flashAction === "menu"
+                                        featureSupported: window.isFeatureSupported("Menu")
+                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                        onTriggered: window.sendRemoteAction("menu")
+                                        onHeld: window.sendRemoteAction("top_menu")
+                                    }
+                                    RemoteButton {
+                                        Layout.fillWidth: true
+                                        iconText: "󰠹"; labelText: "TV / Home"
                                         highlighted: window.flashAction === "home"
                                         featureSupported: window.isFeatureSupported("Home")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
                                         onTriggered: window.sendRemoteAction("home")
                                         onHeld: window.sendRemoteAction("home_hold")
-                                    }
-                                    RemoteButton {
-                                        Layout.fillWidth: true
-                                        labelText: window.t("remote.topMenu")
-                                        highlighted: window.flashAction === "top_menu"
-                                        featureSupported: window.isFeatureSupported("TopMenu")
-                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
-                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                        onTriggered: window.sendRemoteAction("top_menu")
                                     }
                                     RemoteButton {
                                         Layout.fillWidth: true
@@ -2394,17 +2572,36 @@ FloatingWindow {
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
                                         onTriggered: window.sendRemoteAction(window.isFeatureSupported("ControlCenter") ? "control_center" : "home_hold")
                                     }
+                                    RemoteButton {
+                                        Layout.fillWidth: true
+                                        iconText: "󰐥"
+                                        labelText: window.powerState === "On" ? "Sleep TV" : "Wake TV"
+                                        featureSupported: window.isFeatureSupported("TurnOn") || window.isFeatureSupported("TurnOff")
+                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                        accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                        onTriggered: window.sendPower(window.powerState === "On" ? "turn_off" : "turn_on")
+                                    }
                                 }
 
-                                // Secondary System Row (Guide, Screensaver, Home Hold)
+                                // Modern tvOS Siri Remote Secondary Row (App Switcher, Guide, Screensaver)
                                 RowLayout {
                                     Layout.fillWidth: true
+                                    visible: !window.isLegacyAtvDevice
                                     spacing: 6
 
                                     RemoteButton {
                                         Layout.fillWidth: true
+                                        iconText: "󰀻"; labelText: "Switcher"
+                                        implicitHeight: 30; iconSize: 12; labelSize: 10
+                                        featureSupported: window.isFeatureSupported("Home")
+                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                        onTriggered: window.sendRemoteAction("home", "DoubleTap")
+                                    }
+                                    RemoteButton {
+                                        Layout.fillWidth: true
                                         iconText: "󰔃"; labelText: window.t("remote.guide")
-                                        implicitHeight: 30; iconSize: 13; labelSize: 10
+                                        implicitHeight: 30; iconSize: 12; labelSize: 10
                                         featureSupported: window.isFeatureSupported("Guide")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
@@ -2413,20 +2610,11 @@ FloatingWindow {
                                     RemoteButton {
                                         Layout.fillWidth: true
                                         iconText: "󰒲"; labelText: window.t("remote.screensaver")
-                                        implicitHeight: 30; iconSize: 13; labelSize: 10
+                                        implicitHeight: 30; iconSize: 12; labelSize: 10
                                         featureSupported: window.isFeatureSupported("Screensaver")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
                                         accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
                                         onTriggered: window.sendRemoteAction("screensaver")
-                                    }
-                                    RemoteButton {
-                                        Layout.fillWidth: true
-                                        labelText: window.t("remote.homeHold")
-                                        implicitHeight: 30; labelSize: 10
-                                        featureSupported: window.isFeatureSupported("HomeHold")
-                                        fillColor: window.surfaceBase; hoverColor: window.surfaceHover
-                                        accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                        onTriggered: window.sendRemoteAction("home_hold")
                                     }
                                 }
                             }
@@ -2434,10 +2622,30 @@ FloatingWindow {
                             // ---- Right Column: Transport, Modes, Volume, Quick Text
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                Layout.margins: 14
-                                Layout.leftMargin: 0
                                 Layout.alignment: Qt.AlignTop
                                 spacing: 12
+
+                                // HomePod mode badge when a HomePod audio device is selected
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    visible: window.isHomePodDevice
+                                    implicitHeight: hpBarRow.implicitHeight + 12
+                                    radius: 8
+                                    color: Qt.alpha(window.themeWarning, 0.14)
+                                    border.color: Qt.alpha(window.themeWarning, 0.45)
+                                    RowLayout {
+                                        id: hpBarRow
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        spacing: 8
+                                        PlainText { text: "󰓃"; color: window.themeWarning; font.pixelSize: 14 }
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            text: "HomePod Audio Mode · Playback, Volume & AirPlay Streaming"
+                                            color: window.themeForeground; font.pixelSize: 11; font.bold: true
+                                        }
+                                    }
+                                }
 
                                 // Playback & Transport Card
                                 Rectangle {
@@ -2721,6 +2929,7 @@ FloatingWindow {
                                             Item { Layout.fillWidth: true }
 
                                             RemoteButton {
+                                                visible: !window.isLegacyAtvDevice && !window.isHomePodDevice
                                                 labelText: window.t("remote.channelDown")
                                                 featureSupported: window.isFeatureSupported("ChannelDown")
                                                 implicitWidth: 46; implicitHeight: 26; labelSize: 10
@@ -2729,6 +2938,7 @@ FloatingWindow {
                                                 onTriggered: window.sendRemoteAction("channel_down")
                                             }
                                             RemoteButton {
+                                                visible: !window.isLegacyAtvDevice && !window.isHomePodDevice
                                                 labelText: window.t("remote.channelUp")
                                                 featureSupported: window.isFeatureSupported("ChannelUp")
                                                 implicitWidth: 46; implicitHeight: 26; labelSize: 10
@@ -2833,6 +3043,9 @@ FloatingWindow {
                                     wrapMode: Text.WordWrap
                                 }
                             }
+                            }
+
+                            Item { height: 10 }
                         }
                     }
 
@@ -3793,6 +4006,7 @@ FloatingWindow {
                         surfaceBorder: window.surfaceBorder
                         onRefreshRequested: window.refreshDevice()
                         onOpenDevicesRequested: window.selectSection("devices")
+                        onRefocusRequested: window.refocusSurface()
                     }
 
                     // =====================================================
