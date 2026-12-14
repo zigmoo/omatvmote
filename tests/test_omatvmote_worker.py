@@ -87,8 +87,8 @@ class TestValidationAndSanitization(unittest.TestCase):
     def test_parse_avahi_browse_records_extracts_ips_and_txt_hints(self) -> None:
         sample = (
             '+;wlp191s0;IPv4;Office\\032Apple\\032TV;AirPlay Remote Video;local\n'
-            '=;wlp191s0;IPv4;Office\\032Apple\\032TV;AirPlay Remote Video;local;Office-Apple-TV.local;10.0.1.182;7000;"deviceid=F4:F9:51:C3:14:9B" "model=AppleTV3,2" "osvers=8.4.4"\n'
-            '=;wlp191s0;IPv4;AppleTVDen;AirPlay Remote Video;local;AppleTVDen.local;10.0.1.120;7000;"deviceid=96:21:A1:26:EA:58" "model=AppleTV14,1" "osvers=27.2.1"\n'
+            '=;wlp191s0;IPv4;Office\\032Apple\\032TV;AirPlay Remote Video;local;Office-Apple-TV.local;10.0.1.182;7000;"deviceid=AA:BB:CC:DD:EE:01" "model=AppleTV3,2" "osvers=8.4.4"\n'
+            '=;wlp191s0;IPv4;AppleTVDen;AirPlay Remote Video;local;AppleTVDen.local;10.0.1.120;7000;"deviceid=AA:BB:CC:DD:EE:02" "model=AppleTV14,1" "osvers=27.2.1"\n'
             '=;lo;IPv4;loop;AirPlay;local;localhost;127.0.0.1;7000;"model=Mac"\n'
         )
         recs = worker_mod.parse_avahi_browse_records(sample)

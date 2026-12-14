@@ -36,8 +36,8 @@ FloatingWindow {
         property int windowWidth: 820
         property int windowHeight: 640
         property int interfaceScalePercent: 100
-        property string lastAddress: "10.0.1.182"
-        property string savedHostsJson: '["10.0.1.182"]'
+        property string lastAddress: ""
+        property string savedHostsJson: "[]"
         property int skipSeconds: 15
         property bool autoConnectOnOpen: true
     }
@@ -359,7 +359,7 @@ FloatingWindow {
             var arr = JSON.parse(prefs.savedHostsJson || "[]")
             if (Array.isArray(arr)) return arr
         } catch (e) {}
-        return ["10.0.1.182"]
+        return []
     }
 
     function saveHostsList(list) {
@@ -2067,7 +2067,12 @@ FloatingWindow {
                                 borderColor: window.surfaceBorder
                                 onTriggered: {
                                     if (window.connected) window.disconnectDevice()
-                                    else window.connectToAddress(prefs.lastAddress || "10.0.1.182")
+                                    else {
+                                        var target = prefs.lastAddress
+                                            || (window.dropdownDevices.length > 0 ? window.dropdownDevices[0].address : "")
+                                        if (target) window.connectToAddress(target)
+                                        else window.scanDevices()
+                                    }
                                 }
                             }
 
