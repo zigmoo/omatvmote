@@ -74,6 +74,8 @@ Scope {
                 volume: panel.volumePercent,
                 powerState: panel.powerState,
                 keyboardFocus: panel.keyboardFocus,
+                keyboardTransport: panel.keyboardTransport,
+                liveTypeOpen: panel.liveTypeOpen,
                 pyatvVersion: panel.pyatvVersion,
                 error: panel.errorMessage
             })

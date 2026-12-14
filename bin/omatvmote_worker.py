@@ -39,6 +39,7 @@ try:
     import pyatv
     from pyatv import const, interface
     from pyatv.storage.file_storage import FileStorage
+    from pyatv.protocols.dmap import tags as dmap_tags
     PYATV_AVAILABLE = True
     PYATV_IMPORT_ERROR = ""
 except Exception as exc:  # pragma: no cover - surfaced gracefully when pyatv missing
@@ -46,6 +47,7 @@ except Exception as exc:  # pragma: no cover - surfaced gracefully when pyatv mi
     const = None  # type: ignore
     interface = None  # type: ignore
     FileStorage = None  # type: ignore
+    dmap_tags = None  # type: ignore
     PYATV_AVAILABLE = False
     PYATV_IMPORT_ERROR = str(exc)
 
@@ -1202,6 +1204,7 @@ class OmaTvMoteWorker:
 
         keyboard_focus = "Unknown"
         keyboard_text = ""
+        keyboard_transport = self._detect_keyboard_transport(features)
         try:
             if features.get("TextFocusState") in ("Available", "Unknown"):
                 keyboard_focus = enum_name(self.atv.keyboard.text_focus_state)
@@ -1241,6 +1244,7 @@ class OmaTvMoteWorker:
             "power_state": power_state,
             "keyboard_focus": keyboard_focus,
             "keyboard_text": keyboard_text,
+            "keyboard_transport": keyboard_transport,
         }
 
     async def cmd_connect(self, req: Dict[str, Any]) -> Dict[str, Any]:
@@ -1453,32 +1457,100 @@ class OmaTvMoteWorker:
             pass
         return {"power_state": state}
 
+    def _find_dmap_apple_tv(self, atv: Any) -> Any:
+        """Locate underlying BaseDmapAppleTV from pyatv facade when connected via DMAP (Gen 2/3)."""
+        rc = getattr(atv, "remote_control", None)
+        if rc is None:
+            return None
+        direct = getattr(rc, "apple_tv", None)
+        if direct is not None and hasattr(direct, "daap"):
+            return direct
+        # Facade wraps protocol implementations in _interfaces
+        interfaces = getattr(rc, "_interfaces", None)
+        if isinstance(interfaces, dict):
+            for impl in interfaces.values():
+                cand = getattr(impl, "apple_tv", None)
+                if cand is not None and hasattr(cand, "daap"):
+                    return cand
+        return None
+
+    def _detect_keyboard_transport(self, features: Dict[str, str]) -> str:
+        if features.get("TextSet") in ("Available", "Unknown") or features.get("TextAppend") in ("Available", "Unknown"):
+            return "companion"
+        if self.atv is not None and self._find_dmap_apple_tv(self.atv) is not None and dmap_tags is not None:
+            return "dacp_experimental"
+        return "unavailable"
+
+    async def _dmap_send_text(self, dmap_atv: Any, text: str, submit: bool = False) -> None:
+        if dmap_tags is None:
+            raise RuntimeError("DMAP tag encoder unavailable")
+        payload = dmap_tags.string_tag("cmte", text)
+        await dmap_atv.controlprompt_data(payload)
+        if submit:
+            await dmap_atv.controlprompt_cmd("select")
+
     async def cmd_keyboard(self, req: Dict[str, Any]) -> Dict[str, Any]:
         atv = self._require_connected()
         op = sanitize_text(req.get("op") or "get", 32).strip().lower()
         text = sanitize_text(req.get("text") or "", MAX_TEXT_LEN)
+        features = serialize_features(atv.features)
+        transport = self._detect_keyboard_transport(features)
         kb = atv.keyboard
-        if op == "append":
-            await kb.text_append(text)
-        elif op == "set":
-            await kb.text_set(text)
-        elif op == "clear":
-            await kb.text_clear()
-        elif op != "get":
-            raise ValueError(f"Unsupported keyboard op: {op}")
 
-        current_text = ""
-        focus_state = "Unknown"
-        try:
-            focus_state = enum_name(kb.text_focus_state)
-        except Exception:
-            pass
-        try:
-            got = await kb.text_get()
-            current_text = sanitize_text(got, MAX_TEXT_LEN) if got is not None else ""
-        except Exception:
-            pass
-        return {"keyboard_focus": focus_state, "keyboard_text": current_text}
+        if transport == "companion":
+            if op == "append":
+                await kb.text_append(text)
+            elif op == "set":
+                await kb.text_set(text)
+            elif op == "clear":
+                await kb.text_clear()
+            elif op == "submit":
+                await kb.text_set(text)
+                try:
+                    await atv.remote_control.select()
+                except Exception:
+                    pass
+            elif op != "get":
+                raise ValueError(f"Unsupported keyboard op: {op}")
+
+            current_text = ""
+            focus_state = "Unknown"
+            try:
+                focus_state = enum_name(kb.text_focus_state)
+            except Exception:
+                pass
+            try:
+                got = await kb.text_get()
+                current_text = sanitize_text(got, MAX_TEXT_LEN) if got is not None else ""
+            except Exception:
+                pass
+            return {
+                "keyboard_focus": focus_state,
+                "keyboard_text": current_text,
+                "keyboard_transport": transport,
+            }
+
+        if transport == "dacp_experimental":
+            dmap_atv = self._find_dmap_apple_tv(atv)
+            if dmap_atv is None:
+                raise RuntimeError("DMAP session unavailable")
+            if op in ("set", "append"):
+                await self._dmap_send_text(dmap_atv, text, submit=False)
+            elif op == "submit":
+                await self._dmap_send_text(dmap_atv, text, submit=True)
+            elif op == "clear":
+                await self._dmap_send_text(dmap_atv, "", submit=False)
+            elif op != "get":
+                raise ValueError(f"Unsupported keyboard op: {op}")
+            return {
+                "keyboard_focus": "Unknown",
+                "keyboard_text": text if op in ("set", "append", "submit") else "",
+                "keyboard_transport": transport,
+            }
+
+        raise RuntimeError(
+            "Virtual keyboard unavailable on this device. For Apple TV HD/4K, pair the Companion protocol under Config or Devices & Pair."
+        )
 
     async def cmd_touch(self, req: Dict[str, Any]) -> Dict[str, Any]:
         atv = self._require_connected()

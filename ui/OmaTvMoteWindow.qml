@@ -124,6 +124,10 @@ FloatingWindow {
     property string powerState: "Unknown"
     property string keyboardFocus: "Unknown"
     property string keyboardText: ""
+    property string keyboardTransport: "unavailable" // companion | dacp_experimental | unavailable
+    property bool liveTypeOpen: false
+    property bool liveTypeStreamOnKeystroke: true
+    property bool liveTypeMaskInput: false
     property var appsList: []
     property var accountsList: []
 
@@ -446,6 +450,7 @@ FloatingWindow {
         if (data.power_state) powerState = String(data.power_state)
         if (data.keyboard_focus) keyboardFocus = String(data.keyboard_focus)
         if (data.keyboard_text !== undefined) keyboardText = String(data.keyboard_text || "")
+        if (data.keyboard_transport) keyboardTransport = String(data.keyboard_transport)
     }
 
     function handleWorkerLine(line) {
@@ -484,7 +489,11 @@ FloatingWindow {
             } else if (msg.event === "power" && msg.power_state) {
                 powerState = String(msg.power_state)
             } else if (msg.event === "keyboard_focus" && msg.focus_state) {
+                var prevFocus = keyboardFocus
                 keyboardFocus = String(msg.focus_state)
+                if (keyboardFocus === "Focused" && prevFocus !== "Focused" && window.visible) {
+                    openLiveType(true)
+                }
             } else if (msg.event === "disconnected") {
                 connected = false
                 connecting = false
@@ -547,7 +556,10 @@ FloatingWindow {
             } else if (cmd === "keyboard") {
                 if (data.keyboard_focus) keyboardFocus = String(data.keyboard_focus)
                 if (data.keyboard_text !== undefined) keyboardText = String(data.keyboard_text || "")
-                statusMessage = "Keyboard updated"
+                if (data.keyboard_transport) keyboardTransport = String(data.keyboard_transport)
+                statusMessage = data.keyboard_transport === "dacp_experimental"
+                    ? "Sent text via Gen 3 DACP (experimental)"
+                    : "TV keyboard updated"
             } else if (cmd === "apps") {
                 if (data.apps) {
                     appsList = data.apps
@@ -717,6 +729,33 @@ FloatingWindow {
     function sendKeyboardOp(op, text) {
         if (!connected) return
         sendWorkerCommand({ cmd: "keyboard", op: op, text: String(text || "") })
+    }
+
+    function openLiveType(autoTriggered) {
+        liveTypeOpen = true
+        if (keyboardTransport === "companion" && keyboardText.length > 0 && liveTypeInput.text.length === 0)
+            liveTypeInput.text = keyboardText
+        if (autoTriggered)
+            statusMessage = "Apple TV text field focused — type directly on your keyboard"
+        Qt.callLater(function() { if (liveTypeInput) liveTypeInput.forceActiveFocus() })
+    }
+
+    function closeLiveType() {
+        liveTypeDebounce.stop()
+        liveTypeOpen = false
+        if (liveTypeMaskInput && liveTypeInput)
+            liveTypeInput.text = ""
+        refocusSurface()
+    }
+
+    Timer {
+        id: liveTypeDebounce
+        interval: 90
+        onTriggered: {
+            if (!window.connected || !window.liveTypeOpen || !window.liveTypeStreamOnKeystroke) return
+            if (window.keyboardTransport === "unavailable") return
+            window.sendKeyboardOp("set", liveTypeInput.text)
+        }
     }
 
     function sendTouchSwipe(sx, sy, ex, ey, durMs) {
@@ -1015,6 +1054,14 @@ FloatingWindow {
         if ((ctrl && key === Qt.Key_U) || key === Qt.Key_PageUp) { scrollActiveTab(-180); event.accepted = true; return }
         if (key === Qt.Key_Home) { scrollActiveTabEdge(false); event.accepted = true; return }
         if (key === Qt.Key_End || (shift && key === Qt.Key_G)) { scrollActiveTabEdge(true); event.accepted = true; return }
+
+        // Global live keyboard passthrough toggle (Shift+T)
+        if (!ctrl && shift && key === Qt.Key_T) {
+            if (liveTypeOpen) closeLiveType()
+            else openLiveType(false)
+            event.accepted = true
+            return
+        }
 
         // Global media & volume controls across all tabs when connected
         if (!ctrl && (key === Qt.Key_Plus || key === Qt.Key_Equal)) { sendRemoteAction("volume_up"); event.accepted = true; return }
@@ -1531,6 +1578,24 @@ FloatingWindow {
 
                             RemoteButton {
                                 iconText: "󰌌"
+                                labelText: window.liveTypeOpen ? "Live Type ON" : "Type to TV"
+                                active: window.liveTypeOpen || window.keyboardFocus === "Focused"
+                                implicitHeight: 26
+                                iconSize: 12
+                                labelSize: 10
+                                fillColor: window.surfaceBase
+                                hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent
+                                textColor: window.themeForeground
+                                borderColor: window.surfaceBorder
+                                onTriggered: {
+                                    if (window.liveTypeOpen) window.closeLiveType()
+                                    else window.openLiveType(false)
+                                }
+                            }
+
+                            RemoteButton {
+                                iconText: "󰌌"
                                 labelText: window.keyboardRemoteMode ? window.t("action.keyboardOn") : window.t("action.keyboardOff")
                                 active: window.keyboardRemoteMode
                                 implicitHeight: 26
@@ -1618,6 +1683,174 @@ FloatingWindow {
                             text: window.deviceSpecsSummary + (window.lastActionFeedback ? ("  ·  " + window.lastActionFeedback) : "")
                             color: Qt.alpha(window.themeForeground, 0.72)
                             font.pixelSize: 11
+                        }
+                    }
+                }
+
+                // Live Keystroke Passthrough Bar (iPhone-style TV keyboard capture)
+                Rectangle {
+                    id: liveTypeBar
+                    objectName: "liveTypeBar"
+                    Layout.fillWidth: true
+                    visible: window.liveTypeOpen
+                    implicitHeight: liveTypeCol.implicitHeight + 16
+                    color: Qt.alpha(window.themeAccent, 0.12)
+
+                    ColumnLayout {
+                        id: liveTypeCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            PlainText {
+                                text: "󰌌"
+                                color: window.themeAccent
+                                font.pixelSize: 14
+                            }
+                            PlainText {
+                                text: "Live Keyboard Passthrough"
+                                color: window.themeForeground
+                                font.pixelSize: 12; font.bold: true
+                            }
+                            Rectangle {
+                                radius: 4
+                                property color tCol: window.keyboardTransport === "companion"
+                                    ? window.themeAccent
+                                    : (window.keyboardTransport === "dacp_experimental" ? window.themeWarning : window.themeUrgent)
+                                color: Qt.alpha(tCol, 0.18)
+                                border.color: Qt.alpha(tCol, 0.45)
+                                implicitWidth: ktBadge.implicitWidth + 10
+                                implicitHeight: ktBadge.implicitHeight + 4
+                                PlainText {
+                                    id: ktBadge
+                                    anchors.centerIn: parent
+                                    text: window.keyboardTransport === "companion"
+                                        ? ("Companion RTI · " + (window.keyboardFocus === "Focused" ? "TV Field Active" : "Ready"))
+                                        : (window.keyboardTransport === "dacp_experimental"
+                                            ? "Gen 3 DACP · Experimental"
+                                            : "Pair Companion on tvOS")
+                                    color: parent.tCol
+                                    font.pixelSize: 9; font.bold: true
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+
+                            RemoteButton {
+                                labelText: window.liveTypeStreamOnKeystroke ? "Live Sync: ON" : "Live Sync: OFF"
+                                active: window.liveTypeStreamOnKeystroke
+                                implicitHeight: 24; labelSize: 10
+                                fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                onTriggered: { window.liveTypeStreamOnKeystroke = !window.liveTypeStreamOnKeystroke; liveTypeInput.forceActiveFocus() }
+                            }
+
+                            RemoteButton {
+                                labelText: window.liveTypeMaskInput ? "Hidden ●●●" : "Visible"
+                                active: window.liveTypeMaskInput
+                                implicitHeight: 24; labelSize: 10
+                                fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                onTriggered: { window.liveTypeMaskInput = !window.liveTypeMaskInput; liveTypeInput.forceActiveFocus() }
+                            }
+
+                            RemoteButton {
+                                visible: window.keyboardTransport === "unavailable" && window.connected
+                                iconText: "󰌷"; labelText: "Pair Companion"
+                                implicitHeight: 24; iconSize: 11; labelSize: 10
+                                fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                onTriggered: { window.selectTopTab("config"); window.startPairing(window.deviceAddress, "Companion") }
+                            }
+
+                            RemoteButton {
+                                iconText: "󰅖"
+                                implicitWidth: 24; implicitHeight: 24; iconSize: 11
+                                fillColor: "transparent"; hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: "transparent"
+                                onTriggered: window.closeLiveType()
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            TextField {
+                                id: liveTypeInput
+                                objectName: "liveTypeInput"
+                                Layout.fillWidth: true
+                                echoMode: window.liveTypeMaskInput ? TextInput.Password : TextInput.Normal
+                                placeholderText: window.keyboardTransport === "companion"
+                                    ? "Type or paste (Ctrl+V) here — keystrokes stream live to Apple TV · Enter = Submit · Esc = Exit"
+                                    : (window.keyboardTransport === "dacp_experimental"
+                                        ? "Type or paste here to send via Gen 3 DACP cmte (open a text box on TV first) · Enter = Submit · Esc = Exit"
+                                        : "Connect & pair Companion protocol on Apple TV HD/4K to stream keystrokes live")
+                                color: window.themeForeground
+                                placeholderTextColor: Qt.alpha(window.themeForeground, 0.52)
+                                font.pixelSize: 12
+                                background: Rectangle {
+                                    radius: 6
+                                    color: window.surfaceRaised
+                                    border.width: liveTypeInput.activeFocus ? 2 : 1
+                                    border.color: liveTypeInput.activeFocus ? window.themeAccent : window.surfaceBorder
+                                }
+                                onTextEdited: {
+                                    if (window.liveTypeStreamOnKeystroke && window.connected && window.keyboardTransport !== "unavailable")
+                                        liveTypeDebounce.restart()
+                                }
+                                Keys.onEscapePressed: function(event) {
+                                    window.closeLiveType()
+                                    event.accepted = true
+                                }
+                                onAccepted: {
+                                    liveTypeDebounce.stop()
+                                    window.sendKeyboardOp("submit", text)
+                                }
+                            }
+
+                            RemoteButton {
+                                labelText: "Send"
+                                implicitHeight: 32; labelSize: 11
+                                fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                onTriggered: {
+                                    liveTypeDebounce.stop()
+                                    window.sendKeyboardOp("set", liveTypeInput.text)
+                                    liveTypeInput.forceActiveFocus()
+                                }
+                            }
+
+                            RemoteButton {
+                                labelText: "Submit ↵"
+                                emphasized: true
+                                implicitHeight: 32; labelSize: 11
+                                fillColor: window.themeAccent; hoverColor: window.surfaceHover
+                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                onTriggered: {
+                                    liveTypeDebounce.stop()
+                                    window.sendKeyboardOp("submit", liveTypeInput.text)
+                                    liveTypeInput.forceActiveFocus()
+                                }
+                            }
+
+                            RemoteButton {
+                                labelText: "Clear"
+                                implicitHeight: 32; labelSize: 11
+                                fillColor: window.surfaceBase; hoverColor: window.surfaceHover
+                                accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                onTriggered: {
+                                    liveTypeDebounce.stop()
+                                    liveTypeInput.text = ""
+                                    window.sendKeyboardOp("clear", "")
+                                    liveTypeInput.forceActiveFocus()
+                                }
+                            }
                         }
                     }
                 }

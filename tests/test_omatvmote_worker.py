@@ -116,6 +116,8 @@ class TestWorkerDispatch(unittest.IsolatedAsyncioTestCase):
                 all_features=lambda include_unsupported=True: {
                     FakeEnum("Up"): SimpleNamespace(state=FakeEnum("Available")),
                     FakeEnum("Menu"): SimpleNamespace(state=FakeEnum("Available")),
+                    FakeEnum("TextSet"): SimpleNamespace(state=FakeEnum("Available")),
+                    FakeEnum("TextAppend"): SimpleNamespace(state=FakeEnum("Available")),
                 },
             ),
             remote_control=SimpleNamespace(
@@ -227,6 +229,11 @@ class TestWorkerDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(resp["ok"])
         w.atv.keyboard.text_append.assert_awaited_once_with("matrix")
 
+        resp = await w.dispatch({"id": 61, "cmd": "keyboard", "op": "submit", "text": "hello@example.com"})
+        self.assertTrue(resp["ok"])
+        w.atv.keyboard.text_set.assert_awaited_once_with("hello@example.com")
+        w.atv.remote_control.select.assert_awaited_once()
+
         resp = await w.dispatch({"id": 7, "cmd": "touch", "op": "swipe", "start_x": 100, "start_y": 500, "end_x": 900, "end_y": 500, "duration_ms": 150})
         self.assertTrue(resp["ok"])
         w.atv.touch.swipe.assert_awaited_once_with(100, 500, 900, 500, 150)
@@ -262,6 +269,36 @@ class TestWorkerDispatch(unittest.IsolatedAsyncioTestCase):
         resp = await w.dispatch({"id": 12, "cmd": "audio", "op": "volume_up"})
         self.assertTrue(resp["ok"])
         w.atv.audio.set_volume.assert_awaited_once_with(35.0)
+
+
+    async def test_dmap_keyboard_fallback_sends_cmte_prompt(self) -> None:
+        if not worker_mod.PYATV_AVAILABLE:
+            self.skipTest("pyatv not installed in this test interpreter")
+        w = worker_mod.OmaTvMoteWorker(asyncio.get_running_loop(), emit_fn=lambda _: None)
+        dmap_apple_tv = SimpleNamespace(
+            daap=object(),
+            controlprompt_data=AsyncMock(),
+            controlprompt_cmd=AsyncMock(),
+        )
+        w.atv = SimpleNamespace(
+            features=SimpleNamespace(
+                all_features=lambda include_unsupported=True: {
+                    FakeEnum("TextSet"): SimpleNamespace(state=FakeEnum("Unsupported")),
+                    FakeEnum("TextAppend"): SimpleNamespace(state=FakeEnum("Unsupported")),
+                }
+            ),
+            remote_control=SimpleNamespace(apple_tv=dmap_apple_tv),
+            keyboard=SimpleNamespace(),
+        )
+
+        resp = await w.dispatch({"id": 77, "cmd": "keyboard", "op": "submit", "text": "Office ATV"})
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["data"]["keyboard_transport"], "dacp_experimental")
+        dmap_apple_tv.controlprompt_data.assert_awaited_once()
+        sent_bytes = dmap_apple_tv.controlprompt_data.await_args.args[0]
+        self.assertIn(b"cmte", sent_bytes)
+        self.assertIn(b"Office ATV", sent_bytes)
+        dmap_apple_tv.controlprompt_cmd.assert_awaited_once_with("select")
 
 
 class TestQmlSafetyAndManifest(unittest.TestCase):
@@ -330,6 +367,8 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertIn("OS Build Number", info_src)
         about_src = (PLUGIN_ROOT / "ui" / "AboutPanel.qml").read_text(encoding="utf-8")
         self.assertIn("AboutPanel {", src)
+        self.assertIn('objectName: "liveTypeBar"', src)
+        self.assertIn('objectName: "liveTypeInput"', src)
         self.assertIn("Repository & Commit Information", about_src)
         self.assertIn("Number of Commits", about_src)
         self.assertIn("Current Commit", about_src)
