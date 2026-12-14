@@ -998,8 +998,8 @@ FloatingWindow {
         selectSection(allNavOrder[nextIdx])
     }
 
-    onActiveChanged: {
-        if (active && !isTypingInField()) {
+    onVisibleChanged: {
+        if (visible && !isTypingInField()) {
             Qt.callLater(refocusSurface)
         }
     }
@@ -1383,7 +1383,7 @@ FloatingWindow {
     }
 
     function isTypingInField() {
-        var focused = window.activeFocusItem || (titlebar ? titlebar.Window.activeFocusItem : null)
+        var focused = titlebar ? titlebar.Window.activeFocusItem : null
         return (focused instanceof TextInput) || (focused instanceof TextEdit)
     }
 
@@ -3077,20 +3077,44 @@ FloatingWindow {
                                     }
                                 }
 
-                                // Quick Virtual Keyboard Bar
+                                // Virtual Keyboard Card (full Append / Set / Read / Clear right on Remote tab)
                                 Rectangle {
                                     Layout.fillWidth: true
-                                    implicitHeight: quickKbRow.implicitHeight + 16
+                                    implicitHeight: remoteKbCol.implicitHeight + 18
                                     radius: 10
                                     color: window.surfaceBase
                                     border.color: window.keyboardFocus === "Focused" ? window.themeAccent : window.surfaceBorder
                                     border.width: 1
 
-                                    RowLayout {
-                                        id: quickKbRow
+                                    ColumnLayout {
+                                        id: remoteKbCol
                                         anchors.fill: parent
-                                        anchors.margins: 8
+                                        anchors.margins: 9
                                         spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            PlainText {
+                                                text: window.t("keyboard.title")
+                                                color: window.themeForeground
+                                                font.pixelSize: 11; font.bold: true
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            PlainText {
+                                                text: window.t("keyboard.focus").arg(window.keyboardFocus)
+                                                color: window.keyboardFocus === "Focused" ? window.themeAccent : window.themeMuted
+                                                font.pixelSize: 10
+                                            }
+                                        }
+
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            visible: window.keyboardText.length > 0
+                                            text: "TV Field: " + window.keyboardText
+                                            color: window.themeAccent
+                                            font.pixelSize: 10
+                                            elide: Text.ElideRight
+                                        }
 
                                         TextField {
                                             id: quickTextField
@@ -3117,28 +3141,61 @@ FloatingWindow {
                                             }
                                         }
 
-                                        RemoteButton {
-                                            labelText: window.t("keyboard.append")
-                                            featureSupported: window.isFeatureSupported("TextAppend")
-                                            implicitHeight: 30; labelSize: 11
-                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
-                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: {
-                                                window.sendKeyboardOp("append", quickTextField.text)
-                                                quickTextField.text = ""
-                                                window.refocusSurface()
-                                            }
-                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
 
-                                        RemoteButton {
-                                            labelText: window.t("keyboard.clear")
-                                            featureSupported: window.isFeatureSupported("TextClear")
-                                            implicitHeight: 30; labelSize: 11
-                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
-                                            accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: {
-                                                window.sendKeyboardOp("clear", "")
-                                                window.refocusSurface()
+                                            RemoteButton {
+                                                Layout.fillWidth: true
+                                                labelText: window.t("keyboard.append")
+                                                featureSupported: window.isFeatureSupported("TextAppend")
+                                                implicitHeight: 28; labelSize: 11
+                                                fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                                onTriggered: {
+                                                    window.sendKeyboardOp("append", quickTextField.text)
+                                                    quickTextField.text = ""
+                                                    window.refocusSurface()
+                                                }
+                                            }
+
+                                            RemoteButton {
+                                                Layout.fillWidth: true
+                                                labelText: window.t("keyboard.set")
+                                                featureSupported: window.isFeatureSupported("TextSet")
+                                                implicitHeight: 28; labelSize: 11
+                                                fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                                onTriggered: {
+                                                    window.sendKeyboardOp("set", quickTextField.text)
+                                                    window.refocusSurface()
+                                                }
+                                            }
+
+                                            RemoteButton {
+                                                Layout.fillWidth: true
+                                                labelText: window.t("keyboard.read")
+                                                featureSupported: window.isFeatureSupported("TextGet")
+                                                implicitHeight: 28; labelSize: 11
+                                                fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                                onTriggered: {
+                                                    window.sendKeyboardOp("get", "")
+                                                    window.refocusSurface()
+                                                }
+                                            }
+
+                                            RemoteButton {
+                                                Layout.fillWidth: true
+                                                labelText: window.t("keyboard.clear")
+                                                featureSupported: window.isFeatureSupported("TextClear")
+                                                implicitHeight: 28; labelSize: 11
+                                                fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                                onTriggered: {
+                                                    window.sendKeyboardOp("clear", "")
+                                                    window.refocusSurface()
+                                                }
                                             }
                                         }
                                     }
@@ -3245,7 +3302,7 @@ FloatingWindow {
                                             implicitHeight: 32; labelSize: 11
                                             fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: window.sendKeyboardOp("append", studioKbInput.text)
+                                            onTriggered: { window.sendKeyboardOp("append", studioKbInput.text); window.refocusSurface() }
                                         }
                                         RemoteButton {
                                             labelText: window.t("keyboard.set")
@@ -3253,7 +3310,7 @@ FloatingWindow {
                                             implicitHeight: 32; labelSize: 11
                                             fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: window.sendKeyboardOp("set", studioKbInput.text)
+                                            onTriggered: { window.sendKeyboardOp("set", studioKbInput.text); window.refocusSurface() }
                                         }
                                         RemoteButton {
                                             labelText: window.t("keyboard.read")
@@ -3261,7 +3318,7 @@ FloatingWindow {
                                             implicitHeight: 32; labelSize: 11
                                             fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: window.sendKeyboardOp("get", "")
+                                            onTriggered: { window.sendKeyboardOp("get", ""); window.refocusSurface() }
                                         }
                                         RemoteButton {
                                             labelText: window.t("keyboard.clear")
@@ -3269,7 +3326,7 @@ FloatingWindow {
                                             implicitHeight: 32; labelSize: 11
                                             fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
                                             accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: window.sendKeyboardOp("clear", "")
+                                            onTriggered: { window.sendKeyboardOp("clear", ""); window.refocusSurface() }
                                         }
                                     }
                                 }
