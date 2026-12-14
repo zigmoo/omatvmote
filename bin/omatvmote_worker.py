@@ -1,0 +1,1765 @@
+#!/usr/bin/env python3
+"""OmaTVMote backend worker for pyatv.
+
+Supports two modes:
+  1. Interactive NDJSON daemon (default, no args or `--serve`):
+     Reads one JSON object per line from stdin, writes one JSON event per line to stdout.
+     Maintains a persistent pyatv session for low-latency remote control, live PushUpdater
+     events, artwork caching, and interactive two-step pairing.
+  2. One-shot CLI (`--once '<json>'`):
+     Executes a single command JSON payload and prints the JSON response.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import importlib.metadata
+import ipaddress
+import json
+import os
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+try:
+    import aiohttp
+except Exception:  # pragma: no cover
+    aiohttp = None  # type: ignore
+
+try:
+    import pyatv
+    from pyatv import const, interface
+    from pyatv.storage.file_storage import FileStorage
+    PYATV_AVAILABLE = True
+    PYATV_IMPORT_ERROR = ""
+except Exception as exc:  # pragma: no cover - surfaced gracefully when pyatv missing
+    pyatv = None  # type: ignore
+    const = None  # type: ignore
+    interface = None  # type: ignore
+    FileStorage = None  # type: ignore
+    PYATV_AVAILABLE = False
+    PYATV_IMPORT_ERROR = str(exc)
+
+
+MAX_TEXT_LEN = 2048
+MAX_URL_LEN = 2048
+MAX_HOSTS = 32
+HOST_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,253}$")
+SAFE_BUNDLE_RE = re.compile(r"^[A-Za-z0-9._:/?&=+%#@~\-]{1,512}$")
+
+
+APPLE_TV_SPECS_BY_RAW: Dict[str, Dict[str, Any]] = {
+    "AppleTV1,1": {
+        "generation": "Apple TV (1st Gen)",
+        "model_number": "A1218",
+        "family": "legacy",
+        "year": "2007",
+        "chip": "Intel Pentium M (1.0 GHz)",
+        "video": "720p HD",
+        "memory": "256 MB RAM",
+        "storage": "40 / 160 GB HDD",
+        "protocols_note": "DMAP / AirPlay (Legacy)",
+        "supports_tvos_companion": False,
+        "supports_multi_user": False,
+        "supports_proximity_signin": False,
+    },
+    "AppleTV2,1": {
+        "generation": "Apple TV (2nd Gen)",
+        "model_number": "A1378",
+        "family": "legacy",
+        "year": "2010",
+        "chip": "Apple A4",
+        "video": "720p HD",
+        "memory": "256 MB RAM",
+        "storage": "8 GB Flash",
+        "protocols_note": "DMAP, AirPlay, RAOP",
+        "supports_tvos_companion": False,
+        "supports_multi_user": False,
+        "supports_proximity_signin": False,
+    },
+    "AppleTV3,1": {
+        "generation": "Apple TV (3rd Gen)",
+        "model_number": "A1427",
+        "family": "legacy",
+        "year": "2012",
+        "chip": "Apple A5 (single-core)",
+        "video": "1080p HD",
+        "memory": "512 MB RAM",
+        "storage": "8 GB Flash",
+        "protocols_note": "DMAP, AirPlay, RAOP",
+        "supports_tvos_companion": False,
+        "supports_multi_user": False,
+        "supports_proximity_signin": False,
+    },
+    "AppleTV3,2": {
+        "generation": "Apple TV (3rd Gen · Rev A)",
+        "model_number": "A1469",
+        "family": "legacy",
+        "year": "2013",
+        "chip": "Apple A5 (32nm single-core)",
+        "video": "1080p HD",
+        "memory": "512 MB RAM",
+        "storage": "8 GB Flash",
+        "protocols_note": "DMAP, AirPlay, RAOP",
+        "supports_tvos_companion": False,
+        "supports_multi_user": False,
+        "supports_proximity_signin": False,
+    },
+    "AppleTV5,3": {
+        "generation": "Apple TV HD (4th Gen)",
+        "model_number": "A1625",
+        "family": "tvos_hd",
+        "year": "2015",
+        "chip": "Apple A8 (64-bit)",
+        "video": "1080p HD",
+        "memory": "2 GB RAM",
+        "storage": "32 / 64 GB",
+        "protocols_note": "Companion, AirPlay, RAOP",
+        "supports_tvos_companion": True,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+    "AppleTV6,2": {
+        "generation": "Apple TV 4K (1st Gen)",
+        "model_number": "A1842",
+        "family": "tvos_4k",
+        "year": "2017",
+        "chip": "Apple A10X Fusion",
+        "video": "4K HDR10 / Dolby Vision",
+        "memory": "3 GB RAM",
+        "storage": "32 / 64 GB",
+        "protocols_note": "Companion, AirPlay, RAOP",
+        "supports_tvos_companion": True,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+    "AppleTV11,1": {
+        "generation": "Apple TV 4K (2nd Gen)",
+        "model_number": "A2169",
+        "family": "tvos_4k",
+        "year": "2021",
+        "chip": "Apple A12 Bionic",
+        "video": "4K 60fps HDR10 / Dolby Vision",
+        "memory": "3 GB RAM",
+        "storage": "32 / 64 GB",
+        "protocols_note": "Companion, AirPlay, RAOP, Thread",
+        "supports_tvos_companion": True,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+    "AppleTV14,1": {
+        "generation": "Apple TV 4K (3rd Gen)",
+        "model_number": "A2737 (Wi-Fi) / A2843 (Wi-Fi + Ethernet)",
+        "short_gen": "4K Gen 3",
+        "category": "apple_tv",
+        "family": "tvos_4k",
+        "year": "2022",
+        "chip": "Apple A15 Bionic",
+        "video": "4K HDR10+ / Dolby Vision",
+        "memory": "4 GB RAM",
+        "storage": "64 / 128 GB",
+        "protocols_note": "Companion, AirPlay, RAOP, Wi-Fi 6",
+        "supports_tvos_companion": True,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+    "AudioAccessory1,1": {
+        "generation": "HomePod (1st Gen)",
+        "model_number": "A1639",
+        "short_gen": "HomePod",
+        "category": "homepod",
+        "family": "audio",
+        "year": "2018",
+        "chip": "Apple A8",
+        "video": "Audio Only",
+        "memory": "1 GB RAM",
+        "storage": "16 GB",
+        "protocols_note": "AirPlay 2, RAOP",
+        "supports_tvos_companion": False,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+    "AudioAccessory5,1": {
+        "generation": "HomePod mini",
+        "model_number": "A2374",
+        "short_gen": "HomePod mini",
+        "category": "homepod",
+        "family": "audio",
+        "year": "2020",
+        "chip": "Apple S5",
+        "video": "Audio Only",
+        "memory": "1 GB RAM",
+        "storage": "16 GB",
+        "protocols_note": "AirPlay 2, RAOP, Thread",
+        "supports_tvos_companion": False,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+    "AudioAccessory6,1": {
+        "generation": "HomePod (2nd Gen)",
+        "model_number": "A2825",
+        "short_gen": "HomePod 2",
+        "category": "homepod",
+        "family": "audio",
+        "year": "2023",
+        "chip": "Apple S7",
+        "video": "Audio Only",
+        "memory": "1 GB RAM",
+        "storage": "32 GB",
+        "protocols_note": "AirPlay 2, RAOP, Thread",
+        "supports_tvos_companion": False,
+        "supports_multi_user": True,
+        "supports_proximity_signin": True,
+    },
+}
+
+APPLE_TV_MODEL_ENUM_FALLBACK: Dict[str, str] = {
+    "AppleTVGen1": "AppleTV1,1",
+    "Gen2": "AppleTV2,1",
+    "Gen3": "AppleTV3,1",
+    "Gen4": "AppleTV5,3",
+    "Gen4K": "AppleTV6,2",
+    "AppleTV4KGen2": "AppleTV11,1",
+    "AppleTV4KGen3": "AppleTV14,1",
+    "HomePod": "AudioAccessory1,1",
+    "HomePodMini": "AudioAccessory5,1",
+    "HomePodGen2": "AudioAccessory6,1",
+}
+
+SHORT_GEN_BY_RAW: Dict[str, str] = {
+    "AppleTV1,1": "Gen 1",
+    "AppleTV2,1": "Gen 2",
+    "AppleTV3,1": "Gen 3",
+    "AppleTV3,2": "Gen 3",
+    "AppleTV5,3": "HD (4th)",
+    "AppleTV6,2": "4K Gen 1",
+    "AppleTV11,1": "4K Gen 2",
+    "AppleTV14,1": "4K Gen 3",
+    "AudioAccessory1,1": "HomePod",
+    "AudioAccessory5,1": "HomePod mini",
+    "AudioAccessory6,1": "HomePod 2",
+}
+
+
+def resolve_device_specs(raw_model: str, model_enum: str, model_str: str, os_name: str, version: str) -> Dict[str, Any]:
+    raw_clean = sanitize_text(raw_model, 64).strip()
+    entry = APPLE_TV_SPECS_BY_RAW.get(raw_clean)
+    matched_raw = raw_clean
+    if entry is None:
+        fallback_raw = APPLE_TV_MODEL_ENUM_FALLBACK.get(sanitize_text(model_enum, 64).strip())
+        if fallback_raw:
+            entry = APPLE_TV_SPECS_BY_RAW.get(fallback_raw)
+            matched_raw = fallback_raw
+
+    os_label = f"{os_name} {version}".strip() if version else (os_name or "Unknown OS")
+    if entry is not None:
+        summary_parts = [entry["generation"], entry["year"], entry["chip"], entry["video"], entry["memory"], os_label]
+        category = entry.get("category") or ("apple_tv" if matched_raw.startswith("AppleTV") else "airplay")
+        type_label = "Apple TV" if category == "apple_tv" else ("HomePod" if category == "homepod" else "AirPlay")
+        short_gen = entry.get("short_gen") or SHORT_GEN_BY_RAW.get(matched_raw, entry["generation"])
+        return {
+            **entry,
+            "category": category,
+            "type_label": type_label,
+            "short_gen": short_gen,
+            "raw_model": raw_clean or model_enum,
+            "os_label": os_label,
+            "summary": " · ".join(p for p in summary_parts if p),
+        }
+
+    # Unknown or non-Apple-TV AirPlay device (e.g. MacBook, AirPort, Smart TV)
+    raw_lower = raw_clean.lower()
+    if raw_lower.startswith("appletv") or "apple tv" in (model_str or "").lower():
+        category = "apple_tv"
+        type_label = "Apple TV"
+    elif raw_lower.startswith("audioaccessory") or "homepod" in (model_str or "").lower():
+        category = "homepod"
+        type_label = "HomePod"
+    elif raw_lower.startswith(("macbook", "mac", "imac")) or os_name == "MacOS":
+        category = "mac"
+        type_label = "Mac"
+    else:
+        category = "airplay"
+        type_label = "AirPlay"
+    family = "tvos_4k" if os_name == "TvOS" else ("legacy" if os_name == "Legacy" else "unknown")
+    gen = model_str or model_enum or raw_clean or "AirPlay Device"
+    if category == "mac" and raw_clean.lower().startswith("macbookpro"):
+        gen = "MacBook Pro"
+    elif category == "mac" and raw_clean.lower().startswith("macbookair"):
+        gen = "MacBook Air"
+    elif category == "mac" and raw_clean.lower().startswith("macmini"):
+        gen = "Mac mini"
+    elif category == "mac" and raw_clean.lower().startswith("macstudio"):
+        gen = "Mac Studio"
+    summary_parts = [gen, raw_clean, os_label]
+    return {
+        "generation": gen,
+        "short_gen": gen,
+        "category": category,
+        "type_label": type_label,
+        "family": family,
+        "year": "",
+        "chip": "",
+        "video": "",
+        "memory": "",
+        "storage": "",
+        "protocols_note": "",
+        "supports_tvos_companion": os_name == "TvOS",
+        "supports_multi_user": os_name == "TvOS",
+        "supports_proximity_signin": os_name == "TvOS",
+        "raw_model": raw_clean,
+        "os_label": os_label,
+        "summary": " · ".join(p for p in summary_parts if p),
+    }
+
+
+AVAHI_SERVICE_TYPES = (
+    "_airplay._tcp",
+    "_appletv-v2._tcp",
+    "_companion-link._tcp",
+    "_mediaremotetv._tcp",
+    "_raop._tcp",
+)
+
+
+def parse_avahi_browse_records(output: str) -> Dict[str, Dict[str, str]]:
+    """Extract resolved IPv4 addresses + TXT hints (model, osvers, deviceid) from `avahi-browse -r -t -p`."""
+    records: Dict[str, Dict[str, str]] = {}
+    for line in output.splitlines():
+        if not line.startswith("="):
+            continue
+        fields = line.split(";")
+        if len(fields) < 8:
+            continue
+        addr = fields[7].strip()
+        try:
+            ip_obj = ipaddress.ip_address(addr)
+            if not isinstance(ip_obj, ipaddress.IPv4Address) or ip_obj.is_loopback:
+                continue
+            ip_str = str(ip_obj)
+        except ValueError:
+            continue
+
+        entry = records.setdefault(ip_str, {})
+        txt = ";".join(fields[9:]) if len(fields) > 9 else ""
+        for token in re.findall(r'"([^"]+)"', txt):
+            if "=" not in token:
+                continue
+            k, v = token.split("=", 1)
+            k_low = k.strip().lower()
+            v_clean = v.strip()
+            if k_low in ("model", "am", "rpmd") and v_clean and not entry.get("raw_model"):
+                entry["raw_model"] = v_clean
+            elif k_low in ("osvers", "ov") and v_clean and not entry.get("version"):
+                entry["version"] = v_clean
+            elif k_low == "deviceid" and v_clean and not entry.get("mac"):
+                entry["mac"] = v_clean
+    return records
+
+
+def parse_avahi_browse_ips(output: str) -> List[str]:
+    """Extract resolved IPv4 addresses from `avahi-browse -r -t -p` output."""
+    return list(parse_avahi_browse_records(output).keys())
+
+
+async def discover_avahi_devices(timeout: float = 2.5) -> Dict[str, Dict[str, str]]:
+    """Use Avahi (Linux mDNS daemon) to discover all online Apple TV / AirPlay hosts and TXT hints."""
+    avahi_bin = shutil.which("avahi-browse")
+    if not avahi_bin:
+        return {}
+
+    async def _query(service_type: str) -> Dict[str, Dict[str, str]]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                avahi_bin, "-r", "-t", "-p", service_type,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.communicate()
+                return {}
+            return parse_avahi_browse_records(stdout.decode("utf-8", errors="replace"))
+        except Exception:
+            return {}
+
+    results = await asyncio.gather(*(_query(svc) for svc in AVAHI_SERVICE_TYPES), return_exceptions=True)
+    merged: Dict[str, Dict[str, str]] = {}
+    for item in results:
+        if isinstance(item, dict):
+            for ip, hints in item.items():
+                dest = merged.setdefault(ip, {})
+                for k, v in hints.items():
+                    if v and not dest.get(k):
+                        dest[k] = v
+    return merged
+
+
+async def discover_avahi_hosts(timeout: float = 2.5) -> List[str]:
+    return list((await discover_avahi_devices(timeout=timeout)).keys())
+
+
+async def probe_airplay_http_info(address: str, port: int = 7000, timeout: float = 1.5) -> Dict[str, Any]:
+    """Query AirPlay HTTP /server-info and /info plists on a LAN IP for extra telemetry (build number, serial, etc.)."""
+    if aiohttp is None:
+        return {}
+    valid_ip = validate_host(address)
+    if not valid_ip:
+        return {}
+    extra: Dict[str, Any] = {}
+    try:
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        async with aiohttp.ClientSession(timeout=client_timeout) as session:
+            for endpoint in ("/server-info", "/info"):
+                try:
+                    async with session.get(f"http://{valid_ip}:{int(port)}{endpoint}") as resp:
+                        if resp.status != 200:
+                            continue
+                        raw = await resp.content.read(65536)
+                        if not raw:
+                            continue
+                        pl = plistlib.loads(raw)
+                        if not isinstance(pl, dict):
+                            continue
+                        if pl.get("serialNumber") and not extra.get("serial_number"):
+                            extra["serial_number"] = sanitize_text(pl["serialNumber"], 64)
+                        if pl.get("osBuildVersion") and not extra.get("build_number"):
+                            extra["build_number"] = sanitize_text(pl["osBuildVersion"], 64)
+                        if (pl.get("sourceVersion") or pl.get("srcvers")) and not extra.get("source_version"):
+                            extra["source_version"] = sanitize_text(pl.get("sourceVersion") or pl.get("srcvers"), 64)
+                        if (pl.get("protocolVersion") or pl.get("protovers")) and not extra.get("protocol_version"):
+                            extra["protocol_version"] = sanitize_text(pl.get("protocolVersion") or pl.get("protovers"), 32)
+                        if pl.get("vv") is not None and "vv" not in extra:
+                            extra["vv"] = sanitize_text(pl["vv"], 16)
+                        if pl.get("statusFlags") is not None and "status_flags" not in extra:
+                            sf = pl["statusFlags"]
+                            extra["status_flags"] = hex(sf) if isinstance(sf, int) else sanitize_text(sf, 32)
+                        if pl.get("keepAliveLowPower") is not None:
+                            extra["keep_alive_low_power"] = bool(pl["keepAliveLowPower"])
+                        if isinstance(pl.get("displays"), list) and pl["displays"]:
+                            d0 = pl["displays"][0]
+                            if isinstance(d0, dict):
+                                w = d0.get("widthPixels") or d0.get("width")
+                                h = d0.get("heightPixels") or d0.get("height")
+                                if w and h:
+                                    extra["display_resolution"] = f"{w}×{h}"
+                except Exception:
+                    continue
+    except Exception:
+        return {}
+    return extra
+
+
+def sanitize_text(value: Any, max_len: int = MAX_TEXT_LEN) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\x00", "")
+    if len(text) > max_len:
+        return text[:max_len]
+    return text
+
+
+def validate_host(host: str) -> Optional[str]:
+    cleaned = sanitize_text(host, 253).strip()
+    if not cleaned or not HOST_RE.match(cleaned):
+        return None
+    return cleaned
+
+
+def validate_url(url: str) -> Optional[str]:
+    cleaned = sanitize_text(url, MAX_URL_LEN).strip()
+    if not cleaned:
+        return None
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return cleaned
+
+
+def resolve_artwork_dir() -> Path:
+    """Resolve disposable artwork cache directory following DIL temp policy when available."""
+    dil_temp = os.environ.get("DIL_TEMP_ROOT", "").strip()
+    if dil_temp:
+        path = Path(dil_temp) / "omatvmote" / "artwork"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    # Try config_tool if available on PATH without hard-coding paths
+    try:
+        res = subprocess.run(
+            ["config_tool", "resolve", "--key", "dil.path.temp"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0:
+            resolved = res.stdout.strip()
+            if resolved:
+                path = Path(resolved) / "omatvmote" / "artwork"
+                path.mkdir(parents=True, exist_ok=True)
+                return path
+    except Exception:
+        pass
+
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg_cache) if xdg_cache else Path.home() / ".cache"
+    path = base / "omatvmote" / "artwork"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def enum_name(value: Any, default: str = "Unknown") -> str:
+    if value is None:
+        return default
+    name = getattr(value, "name", None)
+    return str(name) if name is not None else str(value)
+
+
+def _run_cmd_short(argv: List[str], cwd: Optional[Path] = None, timeout: float = 2.0) -> Optional[str]:
+    try:
+        res = subprocess.run(
+            argv,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode == 0:
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
+def collect_about_info(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
+    """Gather live plugin manifest, author, git repo/commit info, and runtime dependencies."""
+    root = (plugin_root or Path(__file__).resolve().parent.parent).resolve()
+    manifest: Dict[str, Any] = {}
+    manifest_path = root / "manifest.json"
+    try:
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        manifest = {}
+
+    # Git repository inspection
+    git_info: Dict[str, Any] = {
+        "is_repo": False,
+        "repo_path": str(root),
+        "branch": "",
+        "commit_count": 0,
+        "commit_short": "",
+        "commit_full": "",
+        "commit_date": "",
+        "commit_subject": "",
+        "dirty": False,
+        "dirty_count": 0,
+        "remotes": [],
+    }
+    git_bin = shutil.which("git")
+    if git_bin and _run_cmd_short([git_bin, "rev-parse", "--is-inside-work-tree"], cwd=root) == "true":
+        git_info["is_repo"] = True
+        git_info["branch"] = _run_cmd_short([git_bin, "rev-parse", "--abbrev-ref", "HEAD"], cwd=root) or ""
+        cnt_raw = _run_cmd_short([git_bin, "rev-list", "--count", "HEAD"], cwd=root)
+        if cnt_raw and cnt_raw.isdigit():
+            git_info["commit_count"] = int(cnt_raw)
+        git_info["commit_short"] = _run_cmd_short([git_bin, "rev-parse", "--short", "HEAD"], cwd=root) or ""
+        git_info["commit_full"] = _run_cmd_short([git_bin, "rev-parse", "HEAD"], cwd=root) or ""
+        git_info["commit_date"] = _run_cmd_short([git_bin, "show", "-s", "--format=%ci", "HEAD"], cwd=root) or ""
+        git_info["commit_subject"] = sanitize_text(
+            _run_cmd_short([git_bin, "show", "-s", "--format=%s", "HEAD"], cwd=root) or "", 200
+        )
+        porcelain = _run_cmd_short([git_bin, "status", "--porcelain"], cwd=root) or ""
+        dirty_lines = [ln for ln in porcelain.splitlines() if ln.strip()]
+        git_info["dirty"] = len(dirty_lines) > 0
+        git_info["dirty_count"] = len(dirty_lines)
+
+        remotes_raw = _run_cmd_short([git_bin, "remote", "-v"], cwd=root) or ""
+        seen_remotes = set()
+        remotes_list = []
+        for ln in remotes_raw.splitlines():
+            parts = ln.split()
+            if len(parts) >= 2:
+                key = (parts[0], parts[1])
+                if key not in seen_remotes:
+                    seen_remotes.add(key)
+                    remotes_list.append({"name": parts[0], "url": sanitize_text(parts[1], 256)})
+        git_info["remotes"] = remotes_list
+
+    # Python & key library dependencies
+    py_deps: List[Dict[str, str]] = []
+    for pkg in (
+        "pyatv",
+        "aiohttp",
+        "zeroconf",
+        "cryptography",
+        "protobuf",
+        "pydantic",
+        "srptools",
+        "chacha20poly1305-reuseable",
+        "miniaudio",
+        "requests",
+    ):
+        try:
+            ver = importlib.metadata.version(pkg)
+            py_deps.append({"name": pkg, "version": sanitize_text(ver, 64), "status": "installed"})
+        except importlib.metadata.PackageNotFoundError:
+            py_deps.append({"name": pkg, "version": "", "status": "missing"})
+
+    # System / Omarchy CLI dependencies
+    sys_deps: List[Dict[str, str]] = []
+    for tool_name, ver_args, role in (
+        ("atvremote", ["--version"], "pyatv CLI & isolated Python 3.12 runtime"),
+        ("avahi-browse", ["--version"], "Linux mDNS / LAN Apple TV & HomePod discovery"),
+        ("quickshell", ["--version"], "Omarchy Qt Quick plugin shell host"),
+        ("hyprctl", ["version"], "Hyprland floating window management"),
+    ):
+        found_path = shutil.which(tool_name)
+        ver_str = ""
+        if found_path:
+            out = _run_cmd_short([found_path, *ver_args]) or ""
+            ver_str = sanitize_text(out.splitlines()[0] if out else "", 96)
+        sys_deps.append({
+            "name": tool_name,
+            "role": role,
+            "available": bool(found_path),
+            "path": sanitize_text(found_path or "", 256),
+            "version": ver_str,
+        })
+
+    return {
+        "name": sanitize_text(manifest.get("name", "OmaTVMote"), 128),
+        "id": sanitize_text(manifest.get("id", "moo.omatvmote"), 128),
+        "version": sanitize_text(manifest.get("version", "0.1.0"), 64),
+        "author": sanitize_text(manifest.get("author", "Jason Benjamin Ziegler Sr"), 128),
+        "license": sanitize_text(manifest.get("license", "Apache-2.0"), 64),
+        "description": sanitize_text(manifest.get("description", ""), 512),
+        "plugin_path": str(root),
+        "python_version": platform.python_version(),
+        "python_executable": sys.executable,
+        "pyatv_version": getattr(const, "__version__", "") if PYATV_AVAILABLE else "",
+        "git": git_info,
+        "python_dependencies": py_deps,
+        "system_dependencies": sys_deps,
+    }
+
+
+def parse_input_action(name: str) -> Any:
+    if not PYATV_AVAILABLE:
+        return None
+    mapping = {
+        "singletap": const.InputAction.SingleTap,
+        "single_tap": const.InputAction.SingleTap,
+        "tap": const.InputAction.SingleTap,
+        "doubletap": const.InputAction.DoubleTap,
+        "double_tap": const.InputAction.DoubleTap,
+        "hold": const.InputAction.Hold,
+    }
+    return mapping.get(sanitize_text(name, 32).strip().lower(), const.InputAction.SingleTap)
+
+
+def parse_touch_action(name: str) -> Any:
+    if not PYATV_AVAILABLE:
+        return None
+    mapping = {
+        "press": const.TouchAction.Press,
+        "hold": const.TouchAction.Hold,
+        "release": const.TouchAction.Release,
+        "click": const.TouchAction.Click,
+    }
+    return mapping.get(sanitize_text(name, 32).strip().lower(), const.TouchAction.Click)
+
+
+def parse_repeat_state(name: str) -> Any:
+    if not PYATV_AVAILABLE:
+        return None
+    mapping = {
+        "off": const.RepeatState.Off,
+        "track": const.RepeatState.Track,
+        "all": const.RepeatState.All,
+    }
+    return mapping.get(sanitize_text(name, 16).strip().lower())
+
+
+def parse_shuffle_state(name: str) -> Any:
+    if not PYATV_AVAILABLE:
+        return None
+    mapping = {
+        "off": const.ShuffleState.Off,
+        "albums": const.ShuffleState.Albums,
+        "songs": const.ShuffleState.Songs,
+    }
+    return mapping.get(sanitize_text(name, 16).strip().lower())
+
+
+def parse_protocol(name: Optional[str]) -> Any:
+    if not PYATV_AVAILABLE or not name:
+        return None
+    mapping = {
+        "dmap": const.Protocol.DMAP,
+        "mrp": const.Protocol.MRP,
+        "airplay": const.Protocol.AirPlay,
+        "companion": const.Protocol.Companion,
+        "raop": const.Protocol.RAOP,
+    }
+    return mapping.get(sanitize_text(name, 32).strip().lower())
+
+
+def serialize_config(
+    cfg: Any,
+    hints: Optional[Dict[str, str]] = None,
+    http_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    dev_info = getattr(cfg, "device_info", None)
+    services = []
+    merged_props: Dict[str, str] = {}
+    for svc in getattr(cfg, "services", []) or []:
+        proto_name = enum_name(getattr(svc, "protocol", None))
+        raw_props = getattr(svc, "properties", None) or {}
+        clean_props: Dict[str, str] = {}
+        for pk, pv in raw_props.items():
+            k_str = sanitize_text(pk, 64)
+            v_str = sanitize_text(pv, 256)
+            clean_props[k_str] = v_str
+            merged_props.setdefault(k_str.lower(), v_str)
+        services.append({
+            "protocol": proto_name,
+            "port": int(getattr(svc, "port", 0) or 0),
+            "paired": bool(getattr(svc, "credentials", None)),
+            "pairing": enum_name(getattr(svc, "pairing", None)),
+            "requires_password": bool(getattr(svc, "requires_password", False)),
+            "enabled": bool(getattr(svc, "enabled", True)),
+            "properties": clean_props,
+        })
+    hints = hints or {}
+    http_info = http_info or {}
+    model_enum = enum_name(getattr(dev_info, "model", None)) if dev_info else "Unknown"
+    model_str = sanitize_text(getattr(dev_info, "model_str", ""), 128) if dev_info else ""
+    raw_model = sanitize_text(getattr(dev_info, "raw_model", ""), 128) if dev_info else ""
+    if not raw_model and hints.get("raw_model"):
+        raw_model = sanitize_text(hints["raw_model"], 128)
+    os_name = enum_name(getattr(dev_info, "operating_system", None)) if dev_info else "Unknown"
+    version = sanitize_text(getattr(dev_info, "version", ""), 64) if dev_info else ""
+    if not version and hints.get("version"):
+        version = sanitize_text(hints["version"], 64)
+    mac = sanitize_text(getattr(dev_info, "mac", ""), 64) if dev_info else ""
+    if not mac and hints.get("mac"):
+        mac = sanitize_text(hints["mac"], 64)
+    build_number = sanitize_text(getattr(dev_info, "build_number", ""), 64) if dev_info else ""
+    if not build_number and http_info.get("build_number"):
+        build_number = sanitize_text(http_info["build_number"], 64)
+    specs = resolve_device_specs(raw_model, model_enum, model_str, os_name, version)
+    if (not model_str or model_str == "Unknown") and specs.get("generation"):
+        model_str = str(specs["generation"])
+
+    details = {
+        "serial_number": sanitize_text(http_info.get("serial_number", ""), 64),
+        "model_number": sanitize_text(specs.get("model_number", ""), 64),
+        "build_number": build_number,
+        "source_version": sanitize_text(http_info.get("source_version") or merged_props.get("srcvers") or merged_props.get("vs", ""), 64),
+        "protocol_version": sanitize_text(http_info.get("protocol_version") or merged_props.get("protovers", ""), 32),
+        "airplay_vv": sanitize_text(http_info.get("vv") or merged_props.get("vv", ""), 16),
+        "rapport_version": sanitize_text(merged_props.get("rpvr", ""), 32),
+        "dmap_server_version": sanitize_text(merged_props.get("atsv", ""), 32),
+        "dmap_protocol_version": sanitize_text(merged_props.get("prvs", ""), 32),
+        "dmap_dbid": sanitize_text(merged_props.get("dbid", ""), 64),
+        "bluetooth_mac": sanitize_text(merged_props.get("btaddr") or merged_props.get("rpba", ""), 64),
+        "airplay_features": sanitize_text(merged_props.get("features") or merged_props.get("ft", ""), 64),
+        "status_flags": sanitize_text(http_info.get("status_flags") or merged_props.get("flags") or merged_props.get("sf", ""), 32),
+        "pairing_id": sanitize_text(merged_props.get("pi", ""), 64),
+        "group_id": sanitize_text(merged_props.get("gid", ""), 128),
+        "display_resolution": sanitize_text(http_info.get("display_resolution", ""), 32),
+        "keep_alive_low_power": http_info.get("keep_alive_low_power"),
+    }
+
+    return {
+        "name": sanitize_text(getattr(cfg, "name", "Apple TV"), 128),
+        "address": sanitize_text(getattr(cfg, "address", ""), 128),
+        "identifier": sanitize_text(getattr(cfg, "identifier", ""), 128),
+        "all_identifiers": [
+            sanitize_text(ident, 128)
+            for ident in (getattr(cfg, "all_identifiers", None) or [])
+        ],
+        "deep_sleep": bool(getattr(cfg, "deep_sleep", False)),
+        "model": model_enum,
+        "model_str": model_str,
+        "raw_model": raw_model,
+        "os": os_name,
+        "version": version,
+        "build_number": build_number,
+        "mac": mac,
+        "output_device_id": sanitize_text(getattr(dev_info, "output_device_id", ""), 128) if dev_info else "",
+        "services": services,
+        "specs": specs,
+        "details": details,
+        "category": specs.get("category", "airplay"),
+        "type_label": specs.get("type_label", "AirPlay"),
+        "short_gen": specs.get("short_gen", model_str or model_enum),
+        "online": True,
+    }
+
+
+def serialize_playing(playing: Any, app_info: Any = None) -> Dict[str, Any]:
+    if playing is None:
+        return {
+            "media_type": "Unknown",
+            "device_state": "Idle",
+            "title": "",
+            "artist": "",
+            "album": "",
+            "genre": "",
+            "series_name": "",
+            "season_number": None,
+            "episode_number": None,
+            "position": 0,
+            "total_time": 0,
+            "repeat": "Off",
+            "shuffle": "Off",
+            "hash": "",
+            "app_name": sanitize_text(getattr(app_info, "name", ""), 128) if app_info else "",
+            "app_id": sanitize_text(getattr(app_info, "identifier", ""), 128) if app_info else "",
+        }
+    return {
+        "media_type": enum_name(getattr(playing, "media_type", None)),
+        "device_state": enum_name(getattr(playing, "device_state", None), "Idle"),
+        "title": sanitize_text(getattr(playing, "title", ""), 256),
+        "artist": sanitize_text(getattr(playing, "artist", ""), 256),
+        "album": sanitize_text(getattr(playing, "album", ""), 256),
+        "genre": sanitize_text(getattr(playing, "genre", ""), 128),
+        "series_name": sanitize_text(getattr(playing, "series_name", ""), 256),
+        "season_number": getattr(playing, "season_number", None),
+        "episode_number": getattr(playing, "episode_number", None),
+        "position": int(getattr(playing, "position", 0) or 0),
+        "total_time": int(getattr(playing, "total_time", 0) or 0),
+        "repeat": enum_name(getattr(playing, "repeat", None), "Off"),
+        "shuffle": enum_name(getattr(playing, "shuffle", None), "Off"),
+        "hash": sanitize_text(getattr(playing, "hash", ""), 128),
+        "app_name": sanitize_text(getattr(app_info, "name", ""), 128) if app_info else "",
+        "app_id": sanitize_text(getattr(app_info, "identifier", ""), 128) if app_info else "",
+    }
+
+
+def serialize_features(features_obj: Any) -> Dict[str, str]:
+    if features_obj is None:
+        return {}
+    result: Dict[str, str] = {}
+    all_feat = features_obj.all_features(include_unsupported=True)
+    for feat_name, feat_info in all_feat.items():
+        result[enum_name(feat_name)] = enum_name(getattr(feat_info, "state", None), "Unsupported")
+    return result
+
+
+class _PushListener:
+    def __init__(self, worker: "OmaTvMoteWorker") -> None:
+        self._worker = worker
+
+    def playstatus_update(self, updater: Any, playstatus: Any) -> None:
+        self._worker.schedule_task(self._worker.handle_playstatus_update(playstatus))
+
+    def playstatus_error(self, updater: Any, exception: Exception) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "push_error",
+            "error": sanitize_text(exception, 256),
+        })
+
+
+class _AudioListener:
+    def __init__(self, worker: "OmaTvMoteWorker") -> None:
+        self._worker = worker
+
+    def volume_update(self, old_level: float, new_level: float) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "volume",
+            "volume": round(float(new_level), 1),
+        })
+
+    def outputdevices_update(self, old_devices: List[Any], new_devices: List[Any]) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "output_devices",
+            "output_devices": [
+                {
+                    "name": sanitize_text(getattr(d, "name", ""), 128),
+                    "identifier": sanitize_text(getattr(d, "identifier", ""), 128),
+                }
+                for d in (new_devices or [])
+            ],
+        })
+
+
+class _PowerListener:
+    def __init__(self, worker: "OmaTvMoteWorker") -> None:
+        self._worker = worker
+
+    def powerstate_update(self, old_state: Any, new_state: Any) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "power",
+            "power_state": enum_name(new_state),
+        })
+
+
+class _KeyboardListener:
+    def __init__(self, worker: "OmaTvMoteWorker") -> None:
+        self._worker = worker
+
+    def focusstate_update(self, old_state: Any, new_state: Any) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "keyboard_focus",
+            "focus_state": enum_name(new_state),
+        })
+
+
+class _DeviceListener:
+    def __init__(self, worker: "OmaTvMoteWorker") -> None:
+        self._worker = worker
+
+    def connection_lost(self, exception: Exception) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "disconnected",
+            "reason": sanitize_text(exception, 256) or "Connection lost",
+        })
+
+    def connection_closed(self) -> None:
+        self._worker.emit({
+            "type": "event",
+            "event": "disconnected",
+            "reason": "Connection closed",
+        })
+
+
+class OmaTvMoteWorker:
+    def __init__(self, loop: asyncio.AbstractEventLoop, emit_fn=None) -> None:
+        self.loop = loop
+        self._emit_fn = emit_fn
+        self.storage: Any = None
+        self.atv: Any = None
+        self.active_config: Any = None
+        self.discovered: Dict[str, Any] = {}
+        self.avahi_hints: Dict[str, Dict[str, str]] = {}
+        self.pairing: Any = None
+        self.pairing_meta: Dict[str, Any] = {}
+        self.last_artwork_id: Optional[str] = None
+        self.artwork_dir: Path = resolve_artwork_dir()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def emit(self, payload: Dict[str, Any]) -> None:
+        if self._emit_fn is not None:
+            self._emit_fn(payload)
+            return
+        sys.stdout.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    def schedule_task(self, coro: Any) -> None:
+        task = self.loop.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def ensure_storage(self) -> Any:
+        if not PYATV_AVAILABLE:
+            raise RuntimeError(f"pyatv is not available: {PYATV_IMPORT_ERROR}")
+        if self.storage is None:
+            self.storage = FileStorage.default_storage(self.loop)
+            await self.storage.load()
+        return self.storage
+
+    async def handle_playstatus_update(self, playstatus: Any) -> None:
+        if not self.atv:
+            return
+        app_info = None
+        try:
+            app_info = self.atv.metadata.app
+        except Exception:
+            pass
+        self.emit({
+            "type": "event",
+            "event": "playing",
+            "playing": serialize_playing(playstatus, app_info),
+        })
+        await self._maybe_fetch_artwork()
+
+    async def _maybe_fetch_artwork(self, force: bool = False) -> Optional[str]:
+        if not self.atv:
+            return None
+        try:
+            feat = self.atv.features.get_feature(const.FeatureName.Artwork)
+            if feat.state == const.FeatureState.Unsupported:
+                return None
+            art_id = getattr(self.atv.metadata, "artwork_id", None)
+            if not force and art_id and art_id == self.last_artwork_id:
+                return None
+            artwork = await self.atv.metadata.artwork(width=256)
+            if not artwork or not getattr(artwork, "bytes", None):
+                if self.last_artwork_id is not None:
+                    self.last_artwork_id = None
+                    self.emit({"type": "event", "event": "artwork", "path": ""})
+                return ""
+            digest = hashlib.sha256(artwork.bytes).hexdigest()[:16]
+            mime = sanitize_text(getattr(artwork, "mimetype", "image/png"), 64).lower()
+            ext = ".jpg" if "jpeg" in mime or "jpg" in mime else ".png"
+            out_path = self.artwork_dir / f"artwork_{digest}{ext}"
+            if not out_path.exists():
+                out_path.write_bytes(artwork.bytes)
+            self.last_artwork_id = art_id or digest
+            path_str = str(out_path)
+            self.emit({"type": "event", "event": "artwork", "path": path_str})
+            return path_str
+        except Exception:
+            return None
+
+    async def cmd_about(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        return collect_about_info()
+
+    async def cmd_ping(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "pyatv_available": PYATV_AVAILABLE,
+            "pyatv_version": getattr(const, "__version__", "") if PYATV_AVAILABLE else "",
+            "connected": self.atv is not None,
+            "device": serialize_config(self.active_config) if self.active_config else None,
+        }
+
+    async def cmd_scan(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        storage = await self.ensure_storage()
+        raw_hosts = req.get("hosts") or []
+        clean_hosts: List[str] = []
+        for h in raw_hosts[:MAX_HOSTS]:
+            valid = validate_host(str(h))
+            if valid and valid not in clean_hosts:
+                clean_hosts.append(valid)
+        timeout = max(1, min(10, int(req.get("timeout") or 3)))
+
+        # Use Avahi on Linux to discover all live LAN Apple TV / HomePod / AirPlay IPs + TXT hints
+        avahi_hosts: List[str] = []
+        if req.get("mdns", True):
+            avahi_map = await discover_avahi_devices(timeout=min(3.0, float(timeout)))
+            self.avahi_hints.update(avahi_map)
+            avahi_hosts = list(avahi_map.keys())
+            for ip in avahi_hosts:
+                if ip not in clean_hosts and len(clean_hosts) < MAX_HOSTS:
+                    clean_hosts.append(ip)
+
+        found: List[Any] = []
+        # Unicast scan every saved + Avahi-discovered host (bypasses multicast firewall issues)
+        if clean_hosts:
+            try:
+                host_found = await pyatv.scan(
+                    self.loop, timeout=timeout, hosts=clean_hosts, storage=storage
+                )
+                found.extend(host_found)
+            except Exception:
+                pass
+
+        # Fallback to pyatv's built-in mDNS scan if Avahi wasn't available or returned nothing
+        if req.get("mdns", True) and not avahi_hosts:
+            try:
+                mdns_found = await pyatv.scan(self.loop, timeout=timeout, storage=storage)
+                found.extend(mdns_found)
+            except Exception:
+                pass
+
+        dedup: Dict[str, Any] = {}
+        for cfg in found:
+            key = str(getattr(cfg, "identifier", "") or getattr(cfg, "address", ""))
+            if not key:
+                continue
+            dedup[key] = cfg
+            self.discovered[key] = cfg
+            addr_key = str(getattr(cfg, "address", ""))
+            if addr_key:
+                self.discovered[addr_key] = cfg
+
+        category_rank = {"apple_tv": 0, "homepod": 1, "mac": 2, "airplay": 3}
+        devices = [
+            serialize_config(c, self.avahi_hints.get(str(getattr(c, "address", ""))))
+            for c in dedup.values()
+        ]
+        devices.sort(key=lambda d: (
+            category_rank.get(d.get("category", "airplay"), 3),
+            d.get("name", "").lower(),
+            d.get("address", ""),
+        ))
+        return {"devices": devices, "avahi_hosts": avahi_hosts}
+
+    async def _resolve_config(self, req: Dict[str, Any]) -> Any:
+        storage = await self.ensure_storage()
+        address = validate_host(str(req.get("address") or ""))
+        identifier = sanitize_text(req.get("identifier") or "", 128).strip()
+
+        if identifier and identifier in self.discovered:
+            return self.discovered[identifier]
+        if address and address in self.discovered:
+            return self.discovered[address]
+
+        scan_kwargs: Dict[str, Any] = {"timeout": 4, "storage": storage}
+        if address:
+            scan_kwargs["hosts"] = [address]
+        if identifier:
+            scan_kwargs["identifier"] = identifier
+
+        configs = await pyatv.scan(self.loop, **scan_kwargs)
+        if not configs:
+            target = address or identifier or "device"
+            raise RuntimeError(f"Apple TV not found at {target}")
+        cfg = configs[0]
+        if getattr(cfg, "identifier", None):
+            self.discovered[str(cfg.identifier)] = cfg
+        if getattr(cfg, "address", None):
+            self.discovered[str(cfg.address)] = cfg
+        return cfg
+
+    async def _close_active(self) -> None:
+        if self.atv is not None:
+            try:
+                if getattr(self.atv, "push_updater", None):
+                    self.atv.push_updater.stop()
+            except Exception:
+                pass
+            try:
+                res = self.atv.close()
+                if asyncio.iscoroutine(res):
+                    await res
+                elif isinstance(res, set):
+                    await asyncio.gather(*res, return_exceptions=True)
+            except Exception:
+                pass
+            self.atv = None
+            self.active_config = None
+            self.last_artwork_id = None
+
+    async def cmd_disconnect(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        await self._close_active()
+        return {"connected": False}
+
+    async def _collect_state(self) -> Dict[str, Any]:
+        assert self.atv is not None
+        features = serialize_features(self.atv.features)
+
+        playing_data = serialize_playing(None)
+        try:
+            playing = await self.atv.metadata.playing()
+            app_info = None
+            try:
+                app_info = self.atv.metadata.app
+            except Exception:
+                pass
+            playing_data = serialize_playing(playing, app_info)
+        except Exception:
+            pass
+
+        volume = None
+        output_devices: List[Dict[str, str]] = []
+        try:
+            if features.get("Volume") in ("Available", "Unknown"):
+                volume = round(float(self.atv.audio.volume), 1)
+        except Exception:
+            pass
+        try:
+            if features.get("OutputDevices") in ("Available", "Unknown"):
+                output_devices = [
+                    {
+                        "name": sanitize_text(getattr(d, "name", ""), 128),
+                        "identifier": sanitize_text(getattr(d, "identifier", ""), 128),
+                    }
+                    for d in (self.atv.audio.output_devices or [])
+                ]
+        except Exception:
+            pass
+
+        power_state = "Unknown"
+        try:
+            if features.get("PowerState") in ("Available", "Unknown"):
+                power_state = enum_name(self.atv.power.power_state)
+        except Exception:
+            pass
+
+        keyboard_focus = "Unknown"
+        keyboard_text = ""
+        try:
+            if features.get("TextFocusState") in ("Available", "Unknown"):
+                keyboard_focus = enum_name(self.atv.keyboard.text_focus_state)
+            if features.get("TextGet") in ("Available", "Unknown"):
+                txt = await self.atv.keyboard.text_get()
+                keyboard_text = sanitize_text(txt, MAX_TEXT_LEN) if txt is not None else ""
+        except Exception:
+            pass
+
+        artwork_path = await self._maybe_fetch_artwork(force=True) or ""
+
+        http_info: Dict[str, Any] = {}
+        try:
+            addr = str(getattr(self.active_config, "address", "") or "")
+            airplay_port = 7000
+            for svc in getattr(self.active_config, "services", []) or []:
+                if enum_name(getattr(svc, "protocol", None)) == "AirPlay" and getattr(svc, "port", None):
+                    airplay_port = int(svc.port)
+                    break
+            if addr:
+                http_info = await probe_airplay_http_info(addr, port=airplay_port, timeout=1.5)
+        except Exception:
+            http_info = {}
+
+        return {
+            "connected": True,
+            "device": serialize_config(
+                self.active_config,
+                self.avahi_hints.get(str(getattr(self.active_config, "address", ""))),
+                http_info=http_info,
+            ),
+            "features": features,
+            "playing": playing_data,
+            "artwork": artwork_path,
+            "volume": volume,
+            "output_devices": output_devices,
+            "power_state": power_state,
+            "keyboard_focus": keyboard_focus,
+            "keyboard_text": keyboard_text,
+        }
+
+    async def cmd_connect(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        storage = await self.ensure_storage()
+        await self._close_active()
+
+        cfg = await self._resolve_config(req)
+        protocol = parse_protocol(req.get("protocol"))
+        atv = await pyatv.connect(cfg, self.loop, protocol=protocol, storage=storage)
+        self.atv = atv
+        self.active_config = cfg
+
+        # Attach live listeners
+        try:
+            atv.listener = _DeviceListener(self)
+        except Exception:
+            pass
+        try:
+            atv.audio.listener = _AudioListener(self)
+        except Exception:
+            pass
+        try:
+            atv.power.listener = _PowerListener(self)
+        except Exception:
+            pass
+        try:
+            atv.keyboard.listener = _KeyboardListener(self)
+        except Exception:
+            pass
+        try:
+            if atv.features.in_state(
+                [const.FeatureState.Available, const.FeatureState.Unknown],
+                const.FeatureName.PushUpdates,
+            ):
+                atv.push_updater.listener = _PushListener(self)
+                atv.push_updater.start()
+        except Exception:
+            pass
+
+        return await self._collect_state()
+
+    async def cmd_refresh(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.atv:
+            return {"connected": False}
+        return await self._collect_state()
+
+    def _require_connected(self) -> Any:
+        if not self.atv:
+            raise RuntimeError("Not connected to an Apple TV")
+        return self.atv
+
+    async def cmd_remote(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        action = sanitize_text(req.get("action") or "", 64).strip().lower()
+        input_action = parse_input_action(str(req.get("input_action") or "SingleTap"))
+        rc = atv.remote_control
+
+        action_with_input = {
+            "up": rc.up,
+            "down": rc.down,
+            "left": rc.left,
+            "right": rc.right,
+            "select": rc.select,
+            "menu": rc.menu,
+            "home": rc.home,
+        }
+        simple_actions = {
+            "home_hold": rc.home_hold,
+            "top_menu": rc.top_menu,
+            "control_center": rc.control_center,
+            "guide": rc.guide,
+            "screensaver": rc.screensaver,
+            "channel_up": rc.channel_up,
+            "channel_down": rc.channel_down,
+            "play": rc.play,
+            "pause": rc.pause,
+            "play_pause": rc.play_pause,
+            "stop": rc.stop,
+            "next": rc.next,
+            "previous": rc.previous,
+        }
+
+        if action in action_with_input:
+            await action_with_input[action](action=input_action)
+        elif action in simple_actions:
+            await simple_actions[action]()
+        elif action == "skip_forward":
+            seconds = float(req.get("seconds") or 0.0)
+            await rc.skip_forward(time_interval=max(0.0, min(600.0, seconds)))
+        elif action == "skip_backward":
+            seconds = float(req.get("seconds") or 0.0)
+            await rc.skip_backward(time_interval=max(0.0, min(600.0, seconds)))
+        elif action == "set_position":
+            pos = max(0, int(req.get("position") or 0))
+            await rc.set_position(pos)
+        elif action == "set_repeat":
+            state = parse_repeat_state(str(req.get("repeat") or ""))
+            if state is None:
+                raise ValueError("Invalid repeat state (use Off, Track, All)")
+            await rc.set_repeat(state)
+        elif action == "set_shuffle":
+            state = parse_shuffle_state(str(req.get("shuffle") or ""))
+            if state is None:
+                raise ValueError("Invalid shuffle state (use Off, Albums, Songs)")
+            await rc.set_shuffle(state)
+        elif action == "volume_up":
+            await self._step_volume(+5.0)
+        elif action == "volume_down":
+            await self._step_volume(-5.0)
+        else:
+            raise ValueError(f"Unsupported remote action: {action}")
+
+        return {"action": action}
+
+    async def _step_volume(self, delta: float) -> Optional[float]:
+        atv = self._require_connected()
+        audio = atv.audio
+        rc = atv.remote_control
+        step_fn = audio.volume_up if delta > 0 else audio.volume_down
+        rc_fn = rc.volume_up if delta > 0 else rc.volume_down
+        feat_name = const.FeatureName.VolumeUp if delta > 0 else const.FeatureName.VolumeDown
+
+        try:
+            feat = atv.features.get_feature(feat_name)
+            if feat.state in (const.FeatureState.Available, const.FeatureState.Unknown):
+                await step_fn()
+                try:
+                    return round(float(audio.volume), 1)
+                except Exception:
+                    return None
+        except Exception:
+            pass
+
+        # Fallback: step via SetVolume when discrete VolumeUp/Down is unavailable (e.g. Apple TV 3)
+        try:
+            set_feat = atv.features.get_feature(const.FeatureName.SetVolume)
+            if set_feat.state in (const.FeatureState.Available, const.FeatureState.Unknown):
+                current = float(audio.volume)
+                target = max(0.0, min(100.0, round(current + delta, 1)))
+                await audio.set_volume(target)
+                self.emit({"type": "event", "event": "volume", "volume": target})
+                return target
+        except Exception:
+            pass
+
+        await rc_fn()
+        return None
+
+    async def cmd_audio(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "get", 32).strip().lower()
+        audio = atv.audio
+        if op == "set_volume":
+            level = max(0.0, min(100.0, float(req.get("level") or 0.0)))
+            await audio.set_volume(level)
+            self.emit({"type": "event", "event": "volume", "volume": round(level, 1)})
+        elif op == "volume_up":
+            await self._step_volume(+5.0)
+        elif op == "volume_down":
+            await self._step_volume(-5.0)
+        elif op == "add_output":
+            devices = [sanitize_text(d, 128) for d in (req.get("devices") or []) if str(d).strip()]
+            if not devices:
+                raise ValueError("No output devices provided")
+            await audio.add_output_devices(*devices)
+        elif op == "remove_output":
+            devices = [sanitize_text(d, 128) for d in (req.get("devices") or []) if str(d).strip()]
+            if not devices:
+                raise ValueError("No output devices provided")
+            await audio.remove_output_devices(*devices)
+        elif op == "set_output":
+            devices = [sanitize_text(d, 128) for d in (req.get("devices") or []) if str(d).strip()]
+            if not devices:
+                raise ValueError("No output devices provided")
+            await audio.set_output_devices(*devices)
+        elif op != "get":
+            raise ValueError(f"Unsupported audio op: {op}")
+
+        vol = None
+        try:
+            vol = round(float(audio.volume), 1)
+        except Exception:
+            pass
+        out_devs = []
+        try:
+            out_devs = [
+                {
+                    "name": sanitize_text(getattr(d, "name", ""), 128),
+                    "identifier": sanitize_text(getattr(d, "identifier", ""), 128),
+                }
+                for d in (audio.output_devices or [])
+            ]
+        except Exception:
+            pass
+        return {"volume": vol, "output_devices": out_devs}
+
+    async def cmd_power(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "get", 32).strip().lower()
+        if op == "turn_on":
+            await atv.power.turn_on(await_new_state=False)
+        elif op == "turn_off":
+            await atv.power.turn_off(await_new_state=False)
+        elif op != "get":
+            raise ValueError(f"Unsupported power op: {op}")
+        state = "Unknown"
+        try:
+            state = enum_name(atv.power.power_state)
+        except Exception:
+            pass
+        return {"power_state": state}
+
+    async def cmd_keyboard(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "get", 32).strip().lower()
+        text = sanitize_text(req.get("text") or "", MAX_TEXT_LEN)
+        kb = atv.keyboard
+        if op == "append":
+            await kb.text_append(text)
+        elif op == "set":
+            await kb.text_set(text)
+        elif op == "clear":
+            await kb.text_clear()
+        elif op != "get":
+            raise ValueError(f"Unsupported keyboard op: {op}")
+
+        current_text = ""
+        focus_state = "Unknown"
+        try:
+            focus_state = enum_name(kb.text_focus_state)
+        except Exception:
+            pass
+        try:
+            got = await kb.text_get()
+            current_text = sanitize_text(got, MAX_TEXT_LEN) if got is not None else ""
+        except Exception:
+            pass
+        return {"keyboard_focus": focus_state, "keyboard_text": current_text}
+
+    async def cmd_touch(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "click", 32).strip().lower()
+        touch = atv.touch
+        if op == "swipe":
+            sx = max(0, min(1000, int(req.get("start_x", 500))))
+            sy = max(0, min(1000, int(req.get("start_y", 500))))
+            ex = max(0, min(1000, int(req.get("end_x", 500))))
+            ey = max(0, min(1000, int(req.get("end_y", 500))))
+            dur = max(20, min(3000, int(req.get("duration_ms", 200))))
+            await touch.swipe(sx, sy, ex, ey, dur)
+        elif op == "click":
+            ia = parse_input_action(str(req.get("input_action") or "SingleTap"))
+            await touch.click(ia)
+        elif op == "action":
+            x = max(0, min(1000, int(req.get("x", 500))))
+            y = max(0, min(1000, int(req.get("y", 500))))
+            mode = parse_touch_action(str(req.get("mode") or "Click"))
+            await touch.action(x, y, mode)
+        else:
+            raise ValueError(f"Unsupported touch op: {op}")
+        return {"op": op}
+
+    async def cmd_apps(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "list", 32).strip().lower()
+        if op == "list":
+            apps = await atv.apps.app_list()
+            items = [
+                {
+                    "name": sanitize_text(getattr(a, "name", ""), 128),
+                    "identifier": sanitize_text(getattr(a, "identifier", ""), 256),
+                }
+                for a in (apps or [])
+            ]
+            items.sort(key=lambda x: x["name"].lower())
+            return {"apps": items}
+        if op == "launch":
+            target = sanitize_text(req.get("target") or "", 512).strip()
+            if not target or not SAFE_BUNDLE_RE.match(target):
+                raise ValueError("Invalid app bundle ID or URL")
+            await atv.apps.launch_app(target)
+            return {"launched": target}
+        raise ValueError(f"Unsupported apps op: {op}")
+
+    async def cmd_accounts(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "list", 32).strip().lower()
+        if op == "list":
+            accounts = await atv.user_accounts.account_list()
+            items = [
+                {
+                    "name": sanitize_text(getattr(a, "name", ""), 128),
+                    "identifier": sanitize_text(getattr(a, "identifier", ""), 256),
+                }
+                for a in (accounts or [])
+            ]
+            return {"accounts": items}
+        if op == "switch":
+            account_id = sanitize_text(req.get("account_id") or "", 256).strip()
+            if not account_id:
+                raise ValueError("Account ID is required")
+            await atv.user_accounts.switch_account(account_id)
+            return {"switched": account_id}
+        raise ValueError(f"Unsupported accounts op: {op}")
+
+    async def cmd_stream(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        op = sanitize_text(req.get("op") or "", 32).strip().lower()
+        if op == "play_url":
+            url = validate_url(str(req.get("url") or ""))
+            if not url:
+                raise ValueError("Valid http:// or https:// URL is required")
+            kwargs: Dict[str, Any] = {}
+            if req.get("position") is not None:
+                kwargs["position"] = max(0, int(req["position"]))
+            await atv.stream.play_url(url, **kwargs)
+            return {"streaming": url}
+        if op == "stream_file":
+            file_path = sanitize_text(req.get("file_path") or "", 1024).strip()
+            p = Path(file_path).expanduser()
+            if not file_path or not p.is_file():
+                raise ValueError("Local file does not exist")
+            await atv.stream.stream_file(str(p))
+            return {"streaming": str(p)}
+        if op == "close":
+            await atv.stream.close()
+            return {"closed": True}
+        raise ValueError(f"Unsupported stream op: {op}")
+
+    async def _close_pairing(self) -> None:
+        if self.pairing is not None:
+            try:
+                await self.pairing.close()
+            except Exception:
+                pass
+            self.pairing = None
+            self.pairing_meta = {}
+
+    async def cmd_pair_begin(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        storage = await self.ensure_storage()
+        await self._close_pairing()
+
+        cfg = await self._resolve_config(req)
+        protocol = parse_protocol(req.get("protocol"))
+        if protocol is None:
+            raise ValueError("Protocol is required (DMAP, Companion, AirPlay, MRP, RAOP)")
+
+        remote_name = sanitize_text(req.get("remote_name") or "OmaTVMote", 64).strip() or "OmaTVMote"
+        pairing = await pyatv.pair(
+            cfg, protocol, self.loop, storage=storage, name=remote_name
+        )
+        await pairing.begin()
+        self.pairing = pairing
+        self.pairing_meta = {
+            "address": sanitize_text(getattr(cfg, "address", ""), 128),
+            "name": sanitize_text(getattr(cfg, "name", ""), 128),
+            "protocol": enum_name(protocol),
+            "device_provides_pin": bool(pairing.device_provides_pin),
+        }
+        result = dict(self.pairing_meta)
+        if not pairing.device_provides_pin:
+            # For DMAP / host-provided PIN, choose a clean 4-digit PIN for user to enter on Apple TV
+            pin_code = sanitize_text(req.get("pin") or "1234", 8).strip()
+            if not re.match(r"^\d{4}$", pin_code):
+                pin_code = "1234"
+            pairing.pin(int(pin_code))
+            result["generated_pin"] = pin_code
+        return result
+
+    async def cmd_pair_finish(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        storage = await self.ensure_storage()
+        if self.pairing is None:
+            raise RuntimeError("No active pairing session")
+        try:
+            if self.pairing.device_provides_pin:
+                pin_raw = sanitize_text(req.get("pin") or "", 16).strip()
+                if not re.match(r"^\d{4,6}$", pin_raw):
+                    raise ValueError("Enter the 4-digit PIN displayed on your Apple TV")
+                self.pairing.pin(int(pin_raw))
+            await self.pairing.finish()
+            paired = bool(self.pairing.has_paired)
+            if paired:
+                await storage.save()
+            meta = dict(self.pairing_meta)
+            meta["paired"] = paired
+            return meta
+        finally:
+            await self._close_pairing()
+
+    async def cmd_pair_cancel(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        await self._close_pairing()
+        return {"cancelled": True}
+
+    async def dispatch(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        req_id = req.get("id")
+        cmd = sanitize_text(req.get("cmd") or "", 64).strip().lower()
+        handlers = {
+            "ping": self.cmd_ping,
+            "about": self.cmd_about,
+            "scan": self.cmd_scan,
+            "connect": self.cmd_connect,
+            "disconnect": self.cmd_disconnect,
+            "refresh": self.cmd_refresh,
+            "remote": self.cmd_remote,
+            "audio": self.cmd_audio,
+            "power": self.cmd_power,
+            "keyboard": self.cmd_keyboard,
+            "touch": self.cmd_touch,
+            "apps": self.cmd_apps,
+            "accounts": self.cmd_accounts,
+            "stream": self.cmd_stream,
+            "pair_begin": self.cmd_pair_begin,
+            "pair_finish": self.cmd_pair_finish,
+            "pair_cancel": self.cmd_pair_cancel,
+        }
+        handler = handlers.get(cmd)
+        if handler is None:
+            return {
+                "type": "response",
+                "id": req_id,
+                "cmd": cmd,
+                "ok": False,
+                "error": f"Unknown command: {cmd}",
+            }
+        try:
+            data = await handler(req)
+            return {
+                "type": "response",
+                "id": req_id,
+                "cmd": cmd,
+                "ok": True,
+                "data": data,
+            }
+        except Exception as exc:
+            return {
+                "type": "response",
+                "id": req_id,
+                "cmd": cmd,
+                "ok": False,
+                "error": sanitize_text(exc, 400) or exc.__class__.__name__,
+            }
+
+    async def shutdown(self) -> None:
+        await self._close_pairing()
+        await self._close_active()
+
+
+async def serve_stdio() -> int:
+    loop = asyncio.get_running_loop()
+    # Suppress noisy background task tracebacks from pyatv's internal knock/mDNS probes
+    loop.set_exception_handler(lambda _loop, _ctx: None)
+    worker = OmaTvMoteWorker(loop)
+    worker.emit({
+        "type": "ready",
+        "pyatv_available": PYATV_AVAILABLE,
+        "pyatv_version": getattr(const, "__version__", "") if PYATV_AVAILABLE else "",
+        "error": PYATV_IMPORT_ERROR,
+    })
+
+    reader = asyncio.StreamReader()
+    protocol = asyncio.StreamReaderProtocol(reader)
+    await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+
+    try:
+        while True:
+            raw = await reader.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+                if not isinstance(req, dict):
+                    raise ValueError("Request must be a JSON object")
+            except Exception as exc:
+                worker.emit({
+                    "type": "response",
+                    "id": None,
+                    "cmd": "",
+                    "ok": False,
+                    "error": f"Invalid JSON: {exc}",
+                })
+                continue
+
+            if req.get("cmd") == "quit":
+                worker.emit({"type": "response", "id": req.get("id"), "cmd": "quit", "ok": True, "data": {}})
+                break
+
+            resp = await worker.dispatch(req)
+            worker.emit(resp)
+    finally:
+        await worker.shutdown()
+    return 0
+
+
+async def run_once(raw_json: str) -> int:
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, _ctx: None)
+    worker = OmaTvMoteWorker(loop)
+    try:
+        req = json.loads(raw_json)
+        if not isinstance(req, dict):
+            raise ValueError("Payload must be a JSON object")
+        resp = await worker.dispatch(req)
+        worker.emit(resp)
+        return 0 if resp.get("ok") else 1
+    except Exception as exc:
+        worker.emit({"type": "response", "id": None, "cmd": "", "ok": False, "error": str(exc)})
+        return 1
+    finally:
+        await worker.shutdown()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="OmaTVMote pyatv worker")
+    parser.add_argument("--once", metavar="JSON", help="Execute one JSON command and exit")
+    parser.add_argument("--serve", action="store_true", help="Serve NDJSON over stdin/stdout (default)")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.once:
+            return asyncio.run(run_once(args.once))
+        return asyncio.run(serve_stdio())
+    except KeyboardInterrupt:
+        return 0
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

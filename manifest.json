@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "moo.omatvmote",
+  "name": "OmaTVMote",
+  "version": "0.1.0",
+  "author": "Jason Benjamin Ziegler Sr",
+  "license": "Apache-2.0",
+  "description": "Floating Apple TV remote control surface powered by pyatv: D-pad & touchpad gestures, playback & seek, volume & AirPlay output devices, power, apps & user accounts, virtual keyboard, AirPlay URL/file streaming, live Now Playing with artwork, and interactive pairing.",
+  "kinds": [
+    "bar-widget",
+    "panel",
+    "service"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "panel": "Panel.qml",
+    "service": "Service.qml"
+  },
+  "barWidget": {
+    "displayName": "OmaTVMote",
+    "description": "Apple TV remote control surface powered by pyatv",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
