@@ -27,12 +27,13 @@ Rectangle {
     signal closeRequested()
     signal interactionDone()
 
+    property bool hasStartedPlayback: false
     readonly property bool shouldPlay: active && visible && streamUrl.length > 0
     readonly property string playerStateLabel: {
         if (!shouldPlay) return "Stopped"
         if (player.error !== MediaPlayer.NoError) return "Reconnecting"
         if (player.playbackState === MediaPlayer.PlayingState) {
-            if (player.mediaStatus === MediaPlayer.BufferingMedia || player.mediaStatus === MediaPlayer.StalledMedia)
+            if (!hasStartedPlayback && (player.mediaStatus === MediaPlayer.BufferingMedia || player.mediaStatus === MediaPlayer.StalledMedia))
                 return "Buffering"
             return "Playing"
         }
@@ -48,11 +49,13 @@ Rectangle {
 
     onShouldPlayChanged: {
         if (shouldPlay) {
+            hasStartedPlayback = false
             reconnectTimer.stop()
             player.source = ""
             player.source = streamUrl
             player.play()
         } else {
+            hasStartedPlayback = false
             reconnectTimer.stop()
             player.stop()
             player.source = ""
@@ -102,6 +105,9 @@ Rectangle {
             } else if (mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia) {
                 if (playbackState !== MediaPlayer.PlayingState) player.play()
             }
+        }
+        onPlaybackStateChanged: {
+            if (playbackState === MediaPlayer.PlayingState) root.hasStartedPlayback = true
         }
     }
 

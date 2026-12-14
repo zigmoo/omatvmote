@@ -967,7 +967,7 @@ class AirPlayCastManager:
                 "<script>"
                 "const v=document.getElementById('v'),st=document.getElementById('st'),u='/stream.m3u8';"
                 "if(window.Hls&&Hls.isSupported()){"
-                "  const h=new Hls({lowLatencyMode:true,liveSyncDurationCount:2,liveMaxLatencyDurationCount:5,backBufferLength:8});"
+                "  const h=new Hls({lowLatencyMode:true,liveSyncDuration:0.6,liveMaxLatencyDuration:1.8,maxBufferLength:3,backBufferLength:2});"
                 "  h.loadSource(u);h.attachMedia(v);"
                 "  h.on(Hls.Events.MANIFEST_PARSED,()=>{st.textContent='Live HLS playing (muted by browser autoplay — unmute in controls)';v.play().catch(()=>{});});"
                 "  h.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal){st.textContent='Recovering stream ('+d.type+')…';"
@@ -996,11 +996,29 @@ class AirPlayCastManager:
             self._http_hits.append(f"{peer} {request.method} /{fname} -> 200")
             if len(self._http_hits) > 30:
                 self._http_hits = self._http_hits[-30:]
-            ctype = "application/vnd.apple.mpegurl" if fname.endswith(".m3u8") else "video/MP2T"
+            if fname.endswith(".m3u8"):
+                # Ensure RFC 8216 compliance for sub-second segments (TARGETDURATION >= 1)
+                # and hint Apple AVPlayer to join right at the live edge (-0.5s).
+                raw_m3u8 = fpath.read_text(encoding="utf-8", errors="ignore")
+                raw_m3u8 = re.sub(r"^#EXT-X-TARGETDURATION:0\s*$", "#EXT-X-TARGETDURATION:1", raw_m3u8, flags=re.MULTILINE)
+                if "#EXT-X-START:" not in raw_m3u8 and "#EXT-X-MEDIA-SEQUENCE:" in raw_m3u8:
+                    raw_m3u8 = raw_m3u8.replace(
+                        "#EXT-X-MEDIA-SEQUENCE:",
+                        "#EXT-X-START:TIME-OFFSET=-0.5,PRECISE=YES\n#EXT-X-MEDIA-SEQUENCE:",
+                        1,
+                    )
+                return web.Response(
+                    text=raw_m3u8,
+                    headers={
+                        "Content-Type": "application/vnd.apple.mpegurl",
+                        "Cache-Control": "no-cache, no-store, must-revalidate",
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                )
             return web.FileResponse(
                 path=fpath,
                 headers={
-                    "Content-Type": ctype,
+                    "Content-Type": "video/MP2T",
                     "Cache-Control": "no-cache, no-store, must-revalidate",
                     "Access-Control-Allow-Origin": "*",
                 },
@@ -1198,8 +1216,10 @@ class AirPlayCastManager:
             "cfr",
             "-k",
             "h264",
+            "-tune",
+            "performance",
             "-keyint",
-            "2",
+            "0.5",
             "-c",
             "mpegts",
             "-cursor",
@@ -1219,25 +1239,35 @@ class AirPlayCastManager:
                 "-loglevel",
                 "error",
                 "-fflags",
-                "nobuffer",
+                "nobuffer+flush_packets",
+                "-flags",
+                "low_delay",
                 "-probesize",
-                "512000",
+                "32768",
                 "-analyzeduration",
-                "1000000",
+                "100000",
                 "-f",
                 "mpegts",
                 "-i",
                 "pipe:0",
                 "-c",
                 "copy",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-flush_packets",
+                "1",
                 "-f",
                 "hls",
                 "-hls_time",
-                "2",
+                "0.5",
                 "-hls_list_size",
-                "8",
+                "6",
+                "-hls_delete_threshold",
+                "3",
                 "-hls_flags",
-                "delete_segments+omit_endlist+temp_file",
+                "delete_segments+omit_endlist+temp_file+independent_segments",
                 str(playlist_path),
             ]
         else:
@@ -1249,11 +1279,13 @@ class AirPlayCastManager:
                 "-loglevel",
                 "error",
                 "-fflags",
-                "nobuffer+genpts",
+                "nobuffer+genpts+flush_packets",
+                "-flags",
+                "low_delay",
                 "-probesize",
-                "512000",
+                "32768",
                 "-analyzeduration",
-                "1000000",
+                "100000",
                 "-f",
                 "mpegts",
                 "-i",
@@ -1279,14 +1311,18 @@ class AirPlayCastManager:
                 "0",
                 "-muxpreload",
                 "0",
+                "-flush_packets",
+                "1",
                 "-f",
                 "hls",
                 "-hls_time",
-                "2",
+                "0.5",
                 "-hls_list_size",
-                "8",
+                "6",
+                "-hls_delete_threshold",
+                "3",
                 "-hls_flags",
-                "delete_segments+omit_endlist+temp_file",
+                "delete_segments+omit_endlist+temp_file+independent_segments",
                 str(playlist_path),
             ]
 

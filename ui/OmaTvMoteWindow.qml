@@ -11,6 +11,22 @@ import qs.Commons as Commons
 FloatingWindow {
     id: window
 
+    FileView {
+        id: titlebarIdentity
+        path: StandardPaths.writableLocation(StandardPaths.GenericCacheLocation) + "/omatvmote/titlebar/TitlebarIdentity.qml"
+        blockLoading: true
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+    }
+    Loader {
+        source: titlebarIdentity.text() ? titlebarIdentity.path : ""
+        // Wayland resets the app ID when the same window is shown again.
+        onLoaded: item.targetWindow = Qt.binding(function() {
+            return window.visible ? titlebar.Window.window : null
+        })
+    }
+
     // Live Omarchy theme tokens supplied by Service.qml
     property color themeBackground: "#171c24"
     property color themeForeground: "#e9ecef"
@@ -92,8 +108,8 @@ FloatingWindow {
     property string flashAction: ""
 
     // Keyboard & Vi navigation state across all tabs
-    readonly property var sectionOrder: ["remote", "apps", "stream", "devices", "info"]
-    readonly property var allNavOrder: ["remote", "apps", "stream", "devices", "info", "config", "about", "readme"]
+    readonly property var sectionOrder: ["remote", "stream", "devices", "apps", "info"]
+    readonly property var allNavOrder: ["remote", "stream", "devices", "apps", "info", "config", "about", "readme"]
     readonly property var pairingProtocols: ["Companion", "AirPlay", "DMAP", "MRP", "RAOP"]
     property int appsNavIndex: 0
     property int streamNavIndex: 0
@@ -1317,9 +1333,9 @@ FloatingWindow {
         if (alt && key === Qt.Key_3) { selectTopTab("about"); event.accepted = true; return }
         if (alt && key === Qt.Key_4) { selectTopTab("readme"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_1) { selectSection("remote"); event.accepted = true; return }
-        if (!ctrl && !alt && key === Qt.Key_2) { selectSection("apps"); event.accepted = true; return }
-        if (!ctrl && !alt && key === Qt.Key_3) { selectSection("stream"); event.accepted = true; return }
-        if (!ctrl && !alt && key === Qt.Key_4) { selectSection("devices"); event.accepted = true; return }
+        if (!ctrl && !alt && key === Qt.Key_2) { selectSection("stream"); event.accepted = true; return }
+        if (!ctrl && !alt && key === Qt.Key_3) { selectSection("devices"); event.accepted = true; return }
+        if (!ctrl && !alt && key === Qt.Key_4) { selectSection("apps"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_5) { selectSection("info"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_6) { selectTopTab("config"); event.accepted = true; return }
         if (!ctrl && !alt && key === Qt.Key_7) { selectTopTab("about"); event.accepted = true; return }
@@ -2502,9 +2518,9 @@ FloatingWindow {
                     visible: window.topTab === "controls"
                     focusPolicy: Qt.NoFocus
                     currentIndex: {
-                        if (window.currentSection === "apps") return 1
-                        if (window.currentSection === "stream") return 2
-                        if (window.currentSection === "devices") return 3
+                        if (window.currentSection === "stream") return 1
+                        if (window.currentSection === "devices") return 2
+                        if (window.currentSection === "apps") return 3
                         if (window.currentSection === "info") return 4
                         return 0
                     }
@@ -2516,13 +2532,6 @@ FloatingWindow {
                         hoverColor: window.surfaceBase; activeFillColor: window.surfaceRaised
                         accentColor: window.themeAccent; textColor: window.themeForeground; mutedColor: window.themeMuted
                         onClicked: window.selectSection("remote")
-                    }
-                    NavigationTab {
-                        iconText: "󰀻"; text: window.t("tab.apps"); fontSize: 11
-                        surfaceColor: Qt.lighter(window.themeBackground, 1.04)
-                        hoverColor: window.surfaceBase; activeFillColor: window.surfaceRaised
-                        accentColor: window.themeAccent; textColor: window.themeForeground; mutedColor: window.themeMuted
-                        onClicked: window.selectSection("apps")
                     }
                     NavigationTab {
                         iconText: "󰄘"; text: window.t("tab.stream"); fontSize: 11
@@ -2537,6 +2546,13 @@ FloatingWindow {
                         hoverColor: window.surfaceBase; activeFillColor: window.surfaceRaised
                         accentColor: window.themeAccent; textColor: window.themeForeground; mutedColor: window.themeMuted
                         onClicked: window.selectSection("devices")
+                    }
+                    NavigationTab {
+                        iconText: "󰀻"; text: window.t("tab.apps"); fontSize: 11
+                        surfaceColor: Qt.lighter(window.themeBackground, 1.04)
+                        hoverColor: window.surfaceBase; activeFillColor: window.surfaceRaised
+                        accentColor: window.themeAccent; textColor: window.themeForeground; mutedColor: window.themeMuted
+                        onClicked: window.selectSection("apps")
                     }
                     NavigationTab {
                         iconText: "󰠹"; text: window.t("tab.info"); fontSize: 11
@@ -4361,6 +4377,13 @@ FloatingWindow {
                                                     font.pixelSize: 11
                                                     elide: Text.ElideMiddle
                                                 }
+                                                PlainText {
+                                                    visible: window.castPreviewUrl.length > 0
+                                                    text: "Preview:"
+                                                    color: Qt.alpha(window.themeForeground, 0.85)
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                }
                                                 // Split Preview button: left half opens Chromium tab, right half toggles inline UX preview
                                                 Rectangle {
                                                     objectName: "splitPreviewControl"
@@ -4493,7 +4516,7 @@ FloatingWindow {
                                                 PlainText { text: "󰄬"; color: "#22c55e"; font.pixelSize: 13; font.bold: true }
                                                 PlainText {
                                                     Layout.fillWidth: true
-                                                    text: "LAN Firewall Ready — TCP+UDP " + window.castPort + " open for " + window.fwSubnet + " (~4–6s HLS buffer)"
+                                                    text: "LAN Firewall Ready — TCP+UDP " + window.castPort + " open for " + window.fwSubnet + " (~1.5–3s low-latency HLS)"
                                                     color: window.themeForeground
                                                     font.pixelSize: 10
                                                     elide: Text.ElideRight

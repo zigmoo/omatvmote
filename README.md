@@ -84,7 +84,7 @@ All tabs support full keyboard and Vi-style navigation when `Keys ON` is enabled
 | Scope | Keys | Action |
 |---|---|---|
 | **Global Tabs** | `Alt+1` / `Alt+2` / `Alt+3` / `Alt+4` | Switch top tabs (`Controls` / `Config` / `About` / `Readme`) |
-| **Subtabs** | `1`–`5` | Jump to `Remote`, `Apps & Input`, `AirPlay`, `Devices & Pair`, `Device Info` |
+| **Subtabs** | `1`–`5` | Jump to `Remote`, `AirPlay`, `Devices & Pair`, `Apps & Input`, `Device Info` |
 | **Tab Cycle** | `Tab` / `Shift+Tab`, `Shift+H` / `Shift+L`, `Ctrl+h` / `Ctrl+l` | Cycle active tabs |
 | **Live Type** | `Shift+T` | Toggle Live Keyboard Passthrough (`Type to TV`) |
 | **Media & UI** | `Space` / `+`,`-` / `[`,`]` / `Ctrl++`,`Ctrl+-` | Play/Pause · Volume · Skip back/forward · UI Scale |
@@ -114,6 +114,7 @@ sudo pacman -S --needed avahi
 ### 2. Symlink & Enable the Plugin in Omarchy
 ```bash
 ln -sfn "$HOME/dil/plugins/omatvmote" "$HOME/.config/omarchy/plugins/moo.omatvmote"
+"$HOME/dil/plugins/omatvmote/bin/install-titlebar-icon"
 omarchy plugin enable moo.omatvmote
 omarchy bar put moo.omatvmote --section right
 omarchy restart shell

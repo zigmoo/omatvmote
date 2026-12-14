@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OmaTVMote
+Exec=omarchy-shell shell summon moo.omatvmote
+Icon=moo.omatvmote
+StartupWMClass=moo.omatvmote
+X-Omarchy-Titlebar-Icon=moo.omatvmote
+NoDisplay=true
