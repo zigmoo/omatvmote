@@ -984,7 +984,7 @@ FloatingWindow {
         }
         castStarting = true
         statusMessage = target === "slurp"
-            ? "Drag a box over the window or area to cast…"
+            ? "Click any highlighted window/tile or drag a box to cast…"
             : (target === "portal"
                 ? "Choose a Hyprland window in the portal picker…"
                 : ("Starting AirPlay cast (" + (label || target) + ")…"))
@@ -3899,14 +3899,14 @@ FloatingWindow {
                                             objectName: "castRegionButton"
                                             Layout.fillWidth: true
                                             iconText: "󰩭"
-                                            labelText: window.castStarting ? "Selecting…" : "Select Region (Crosshair)"
+                                            labelText: window.castStarting ? "Selecting…" : "Click Window / Drag Region"
                                             emphasized: !window.castActive
                                             featureSupported: window.connected && window.castGsrAvailable && window.castFfmpegAvailable
                                             implicitHeight: 34; iconSize: 14; labelSize: 11
                                             fillColor: window.castActive ? window.surfaceRaised : window.themeAccent
                                             hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
-                                            onTriggered: window.startCast("slurp", "Selected Region")
+                                            onTriggered: window.startCast("slurp", "Selected Window / Region")
                                         }
 
                                         RemoteButton {

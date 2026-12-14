@@ -122,6 +122,56 @@ def _even_dim(val: int) -> int:
     return max(64, int(val) & ~1)
 
 
+def _collect_visible_hyprland_boxes() -> str:
+    """Build slurp stdin predefined boxes (`x,y WxH label`) for all visible Hyprland tiles & floating windows."""
+    hyprctl_bin = shutil.which("hyprctl")
+    if not hyprctl_bin:
+        return ""
+    active_ws: set[int] = set()
+    try:
+        mons = json.loads(
+            subprocess.check_output([hyprctl_bin, "monitors", "-j"], timeout=2, stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+        )
+        if isinstance(mons, list):
+            for m in mons:
+                aw = m.get("activeWorkspace") if isinstance(m, dict) else None
+                if isinstance(aw, dict) and aw.get("id") is not None:
+                    active_ws.add(int(aw["id"]))
+    except Exception:
+        pass
+
+    lines: List[str] = []
+    try:
+        clients = json.loads(
+            subprocess.check_output([hyprctl_bin, "clients", "-j"], timeout=2, stderr=subprocess.DEVNULL).decode("utf-8", errors="replace")
+        )
+        if isinstance(clients, list):
+            for c in clients:
+                if not isinstance(c, dict) or not c.get("mapped", True) or c.get("hidden", False):
+                    continue
+                ws = c.get("workspace") or {}
+                ws_id = ws.get("id") if isinstance(ws, dict) else None
+                if active_ws and ws_id is not None and int(ws_id) not in active_ws:
+                    continue
+                title = sanitize_text(c.get("title") or "", 64).replace("\n", " ").replace("\t", " ").strip()
+                cls = sanitize_text(c.get("class") or "", 40).replace("\n", " ").replace("\t", " ").strip()
+                if title == "OmaTVMote" or cls.lower() == "omatvmote":
+                    continue
+                at = c.get("at") or []
+                size = c.get("size") or []
+                if len(at) != 2 or len(size) != 2:
+                    continue
+                x, y = int(at[0]), int(at[1])
+                w, h = int(size[0]), int(size[1])
+                if w < 64 or h < 64:
+                    continue
+                lbl = title or cls or f"{w}x{h}"
+                lines.append(f"{x},{y} {w}x{h} {lbl}")
+    except Exception:
+        pass
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_PORT) -> Dict[str, Any]:
     """Enumerate Portal, Hyprland monitors, and open Hyprland windows for AirPlay casting."""
     gsr_bin = shutil.which("gpu-screen-recorder") or ""
@@ -135,8 +185,8 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
             "id": "slurp",
             "kind": "region",
             "target": "slurp",
-            "label": "Select Region (Crosshair — direct GPU capture)",
-            "detail": "Drag a box over any window or preview area using slurp + hardware KMS capture.",
+            "label": "Click Window / Drag Region (Direct GPU Capture)",
+            "detail": "Click any highlighted Hyprland window/tile (incl. WebcamTuner) or drag a custom region.",
         })
     sources.append({
         "id": "portal",
@@ -345,34 +395,47 @@ class AirPlayCastManager:
         fps = 24 if fps <= 24 else (60 if fps >= 60 else 30)
         port = max(1024, min(65535, int(port or DEFAULT_CAST_PORT)))
 
-        # Interactive crosshair region picker via slurp -> direct KMS hardware capture
+        # Interactive click-window / drag-region picker via slurp with Hyprland window/tile boxes
         if valid_target == "slurp":
             slurp_bin = shutil.which("slurp")
             if not slurp_bin:
                 raise RuntimeError("slurp is not installed")
+            boxes_stdin = _collect_visible_hyprland_boxes().encode("utf-8")
             slurp_proc = await asyncio.create_subprocess_exec(
-                slurp_bin, "-f", "%wx%h+%x+%y",
-                stdin=asyncio.subprocess.DEVNULL,
+                slurp_bin,
+                "-d",
+                "-B",
+                "93c5aa22",
+                "-c",
+                "93c5aaff",
+                "-w",
+                "2",
+                "-f",
+                "%wx%h+%x+%y\t%l",
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
-                s_out, s_err = await asyncio.wait_for(slurp_proc.communicate(), timeout=60.0)
+                s_out, s_err = await asyncio.wait_for(slurp_proc.communicate(input=boxes_stdin), timeout=60.0)
             except asyncio.TimeoutError:
                 slurp_proc.kill()
-                raise RuntimeError("Region selection timed out")
+                raise RuntimeError("Window/region selection timed out")
             if slurp_proc.returncode != 0:
-                raise RuntimeError("Region selection cancelled")
-            raw_region = s_out.decode("utf-8", errors="replace").strip()
+                raise RuntimeError("Window/region selection cancelled")
+            raw_line = s_out.decode("utf-8", errors="replace").strip()
+            parts = raw_line.split("\t", 1)
+            raw_region = parts[0].strip()
+            picked_label = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ""
             m_reg = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", raw_region)
             if not m_reg:
-                raise RuntimeError(f"Invalid region selected: {raw_region!r}")
+                raise RuntimeError(f"Invalid selection: {raw_region!r}")
             rw = _even_dim(int(m_reg.group(1)))
             rh = _even_dim(int(m_reg.group(2)))
             rx = int(m_reg.group(3))
             ry = int(m_reg.group(4))
             valid_target = f"{rw}x{rh}+{rx}+{ry}"
-            label = f"Region {valid_target}"
+            label = f"{picked_label} ({valid_target})" if picked_label else f"Region {valid_target}"
 
         await self.stop()
         self._clean_hls_dir()
