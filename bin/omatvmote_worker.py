@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import hashlib
 import importlib.metadata
+import inspect
 import ipaddress
 import json
 import os
@@ -51,6 +52,26 @@ except Exception as exc:  # pragma: no cover - surfaced gracefully when pyatv mi
     PYATV_AVAILABLE = False
     PYATV_IMPORT_ERROR = str(exc)
 
+
+def _patch_srptools_compat() -> None:
+    """Work around pyatv 0.18.0 passing `private` positionally to srptools>=2.0."""
+    try:
+        import srptools  # type: ignore
+
+        orig_init = srptools.SRPClientSession.__init__
+        params = list(inspect.signature(orig_init).parameters.values())
+        if len(params) >= 3 and params[2].name == "private" and params[2].kind == inspect.Parameter.KEYWORD_ONLY:
+            def _compat_init(self, srp_context, private="", *args, **kwargs):  # type: ignore[no-untyped-def]
+                if "private" not in kwargs and private != "":
+                    kwargs["private"] = private
+                return orig_init(self, srp_context, *args, **kwargs)
+
+            srptools.SRPClientSession.__init__ = _compat_init  # type: ignore[method-assign]
+    except Exception:
+        pass
+
+
+_patch_srptools_compat()
 
 MAX_TEXT_LEN = 2048
 MAX_URL_LEN = 2048

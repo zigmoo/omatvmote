@@ -300,6 +300,14 @@ class TestWorkerDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"Office ATV", sent_bytes)
         dmap_apple_tv.controlprompt_cmd.assert_awaited_once_with("select")
 
+    async def test_hap_srp_step1_accepts_pin_without_srptools_typeerror(self) -> None:
+        from pyatv.auth.hap_srp import SRPAuthHandler
+
+        handler = SRPAuthHandler()
+        handler.initialize()
+        handler.step1("1234")
+        self.assertIsNotNone(handler._session)
+
 
 class TestQmlSafetyAndManifest(unittest.TestCase):
     def test_manifest_is_valid_json_with_expected_id(self) -> None:
