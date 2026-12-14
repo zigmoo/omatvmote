@@ -48,9 +48,96 @@ Scope {
         function disconnect(): void { panel.disconnectDevice() }
         function scan(): void { panel.scanDevices() }
         function send(action: string): void { panel.sendRemoteAction(action, "SingleTap") }
+        function sendAction(action: string, mode: string): void {
+            panel.sendRemoteAction(action, mode && mode.length > 0 ? mode : "SingleTap")
+        }
         function volume(level: string): void { panel.setVolumeLevel(Number(level)) }
         function power(op: string): void { panel.sendPower(op) }
+        function typeText(text: string): void { panel.sendKeyboardOp("set", text) }
+        function submitText(text: string): void { panel.sendKeyboardOp("submit", text) }
+        function clearText(): void { panel.sendKeyboardOp("clear", "") }
+        function launchApp(target: string): void { panel.launchApp(target) }
         function playUrl(url: string): void { panel.streamUrl(url, 0) }
+        function streamFile(path: string): void { panel.streamLocalFile(path) }
+        function closeStream(): void { panel.closeStream() }
+
+        function help(): string {
+            return JSON.stringify({
+                plugin: "moo.omatvmote",
+                ipcPrefix: "omarchy-shell moo.omatvmote",
+                commands: [
+                    { name: "help", args: [], returns: "json", summary: "List all IPC commands and schemas" },
+                    { name: "status", args: [], returns: "json", summary: "Live window, connection, remote profile, pairing, playback, and keyboard status" },
+                    { name: "devices", args: [], returns: "json", summary: "List discovered LAN Apple TV, HomePod, Mac, and AirPlay devices" },
+                    { name: "deviceInfo", args: [], returns: "json", summary: "Full hardware/software telemetry and feature matrix for the active device" },
+                    { name: "open", args: [], returns: "void", summary: "Show the floating OmaTVMote remote window" },
+                    { name: "close", args: [], returns: "void", summary: "Hide the floating window" },
+                    { name: "toggle", args: [], returns: "void", summary: "Toggle window visibility" },
+                    { name: "tab", args: ["remote|apps|stream|devices|info|config|about"], returns: "void", summary: "Open and switch to a tab/subtab" },
+                    { name: "scan", args: [], returns: "void", summary: "Trigger Avahi + pyatv LAN discovery" },
+                    { name: "connect", args: ["<ip-or-host>"], returns: "void", summary: "Connect to an Apple TV or AirPlay device" },
+                    { name: "disconnect", args: [], returns: "void", summary: "Disconnect from the current device" },
+                    { name: "send", args: ["<action>"], returns: "void", summary: "Send SingleTap remote action (up, down, left, right, select, menu, top_menu, home, home_hold, control_center, play_pause, play, pause, stop, next, previous, skip_backward, skip_forward, guide, screensaver, channel_up, channel_down)" },
+                    { name: "sendAction", args: ["<action>", "SingleTap|DoubleTap|Hold"], returns: "void", summary: "Send remote action with explicit press mode" },
+                    { name: "volume", args: ["<0-100>"], returns: "void", summary: "Set absolute volume percentage (0 = mute)" },
+                    { name: "power", args: ["turn_on|turn_off"], returns: "void", summary: "Wake or sleep the Apple TV (requires tvOS Companion pairing)" },
+                    { name: "typeText", args: ["<text>"], returns: "void", summary: "Set text in the active Apple TV text field (Companion RTI or Gen 3 experimental DMAP)" },
+                    { name: "submitText", args: ["<text>"], returns: "void", summary: "Set text and submit (Enter/Select) on the Apple TV" },
+                    { name: "clearText", args: [], returns: "void", summary: "Clear the active Apple TV text field" },
+                    { name: "launchApp", args: ["<bundle-id-or-url>"], returns: "void", summary: "Launch a tvOS app (e.g. com.google.ios.youtube) or deep-link URL" },
+                    { name: "playUrl", args: ["<http(s)-url>"], returns: "void", summary: "Stream an HTTP/HTTPS media URL via AirPlay" },
+                    { name: "streamFile", args: ["<local-path>"], returns: "void", summary: "Stream a local audio/video file via AirPlay" },
+                    { name: "closeStream", args: [], returns: "void", summary: "Close the active AirPlay stream" }
+                ],
+                headlessFallback: "$HOME/dil/plugins/omatvmote/bin/omatvmote_python.sh --once '{\"cmd\":\"scan\"}'"
+            })
+        }
+
+        function devices(): string {
+            var list = (panel.discoveredDevices || []).map(function(d) {
+                var protos = []
+                var pairedProtos = []
+                if (d && d.services) {
+                    for (var i = 0; i < d.services.length; i++) {
+                        var s = d.services[i]
+                        if (s && s.protocol) {
+                            protos.push(String(s.protocol))
+                            if (s.paired) pairedProtos.push(String(s.protocol))
+                        }
+                    }
+                }
+                return {
+                    name: d.name || "",
+                    address: d.address || "",
+                    category: d.category || "airplay",
+                    typeLabel: d.type_label || "",
+                    generation: d.short_gen || d.model_str || "",
+                    rawModel: d.raw_model || "",
+                    os: d.specs ? (d.specs.os_label || "") : (d.os || ""),
+                    mac: d.mac || "",
+                    protocols: protos,
+                    pairedProtocols: pairedProtos
+                }
+            })
+            return JSON.stringify({
+                count: list.length,
+                activeAddress: panel.deviceAddress,
+                devices: list
+            })
+        }
+
+        function deviceInfo(): string {
+            return JSON.stringify({
+                capturedAt: new Date().toISOString(),
+                pyatvVersion: panel.pyatvVersion,
+                connected: panel.connected,
+                remoteProfile: panel.remoteProfile,
+                companionPaired: panel.companionPaired,
+                device: panel.activeDevice,
+                features: panel.featuresMap
+            })
+        }
+
         function status(): string {
             return JSON.stringify({
                 plugin: "moo.omatvmote",
@@ -65,6 +152,8 @@ Scope {
                 deviceModel: panel.deviceModel,
                 deviceGeneration: panel.deviceGeneration,
                 deviceSpecs: panel.deviceSpecsSummary,
+                remoteProfile: panel.remoteProfile,
+                companionPaired: panel.companionPaired,
                 onlineAppleTvs: panel.onlineAppleTvs.map(function(d) {
                     return { name: d.name, address: d.address, generation: d.short_gen, os: d.specs ? d.specs.os_label : "" }
                 }),

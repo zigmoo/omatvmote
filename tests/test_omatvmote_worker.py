@@ -407,6 +407,30 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertGreater(len(info["python_dependencies"]), 0)
         self.assertGreater(len(info["system_dependencies"]), 0)
 
+    def test_service_ipc_and_readme_support_agentic_discovery(self) -> None:
+        svc_src = (PLUGIN_ROOT / "Service.qml").read_text(encoding="utf-8")
+        for method in (
+            "function help(): string",
+            "function devices(): string",
+            "function deviceInfo(): string",
+            "function sendAction(",
+            "function typeText(",
+            "function submitText(",
+            "function clearText(",
+            "function launchApp(",
+            "function streamFile(",
+            "function closeStream(",
+            "remoteProfile:",
+            "companionPaired:",
+        ):
+            self.assertIn(method, svc_src)
+        readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Agentic Use via the `omarchy` Skill", readme)
+        self.assertIn("omarchy-shell moo.omatvmote help", readme)
+        self.assertIn("omarchy-shell moo.omatvmote devices", readme)
+        self.assertIn("omarchy-shell moo.omatvmote deviceInfo", readme)
+        self.assertIn("srptools<2", readme)
+
 
 if __name__ == "__main__":
     unittest.main()
