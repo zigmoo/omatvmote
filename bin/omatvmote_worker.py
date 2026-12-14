@@ -74,6 +74,46 @@ def _patch_srptools_compat() -> None:
 
 _patch_srptools_compat()
 
+
+def _patch_airplay_playback_info_compat() -> None:
+    """Work around tvOS 27+ returning HTTP 403 to pyatv's post-/play GET /playback-info poll.
+
+    On tvOS 27.2.1, AirPlay2 HAP pair-verify + RTSP SETUP/RECORD/POST /play/POST /rate all
+    return 200 OK, but pyatv 0.18.0's AirPlayPlayer._wait_for_media_to_end() then polls
+    HTTP/1.1 GET /playback-info which tvOS rejects with 403, causing pyatv to raise
+    AuthenticationError and immediately close the AirPlay socket before playback begins.
+    """
+    if not PYATV_AVAILABLE:
+        return
+    try:
+        from pyatv import exceptions as atv_exceptions
+        from pyatv.protocols.airplay import player as airplay_player
+
+        orig_wait = airplay_player.AirPlayPlayer._wait_for_media_to_end
+        if getattr(orig_wait, "_omatvmote_patched", False):
+            return
+
+        async def _compat_wait_for_media_to_end(self) -> None:  # type: ignore[no-untyped-def]
+            try:
+                await orig_wait(self)
+                return
+            except atv_exceptions.AuthenticationError:
+                # POST /play + POST /rate already succeeded (200 OK). Keep the AirPlay2 session
+                # open while AirPlayV2's /feedback loop runs until cancelled or disconnected.
+                conn = getattr(getattr(self, "rtsp", None), "connection", None)
+                while True:
+                    if conn is not None and getattr(conn, "transport", None) is None:
+                        break
+                    await asyncio.sleep(1.0)
+
+        _compat_wait_for_media_to_end._omatvmote_patched = True  # type: ignore[attr-defined]
+        airplay_player.AirPlayPlayer._wait_for_media_to_end = _compat_wait_for_media_to_end  # type: ignore[method-assign]
+    except Exception:
+        pass
+
+
+_patch_airplay_playback_info_compat()
+
 MAX_TEXT_LEN = 2048
 DEFAULT_CAST_PORT = 8765
 
@@ -2523,16 +2563,33 @@ class OmaTvMoteWorker:
             kwargs: Dict[str, Any] = {}
             if req.get("position") is not None:
                 kwargs["position"] = max(0, int(req["position"]))
-            await atv.stream.play_url(url, **kwargs)
+            await self._stop_cast_play_task()
+            play_task = asyncio.create_task(atv.stream.play_url(url, **kwargs))
+            self._cast_play_task = play_task
+            done, _ = await asyncio.wait({play_task}, timeout=2.0)
+            if play_task in done:
+                self._cast_play_task = None
+                exc = play_task.exception() if not play_task.cancelled() else None
+                if exc is not None:
+                    raise exc
             return {"streaming": url}
         if op == "stream_file":
             file_path = sanitize_text(req.get("file_path") or "", 1024).strip()
             p = Path(file_path).expanduser()
             if not file_path or not p.is_file():
                 raise ValueError("Local file does not exist")
-            await atv.stream.stream_file(str(p))
+            await self._stop_cast_play_task()
+            play_task = asyncio.create_task(atv.stream.stream_file(str(p)))
+            self._cast_play_task = play_task
+            done, _ = await asyncio.wait({play_task}, timeout=1.5)
+            if play_task in done:
+                self._cast_play_task = None
+                exc = play_task.exception() if not play_task.cancelled() else None
+                if exc is not None:
+                    raise exc
             return {"streaming": str(p)}
         if op == "close":
+            await self._stop_cast_play_task()
             await atv.stream.close()
             return {"closed": True}
         raise ValueError(f"Unsupported stream op: {op}")

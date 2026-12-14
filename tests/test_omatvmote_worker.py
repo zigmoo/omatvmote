@@ -308,6 +308,26 @@ class TestWorkerDispatch(unittest.IsolatedAsyncioTestCase):
         handler.step1("1234")
         self.assertIsNotNone(handler._session)
 
+    async def test_airplay_playback_info_403_compat_keeps_session_alive(self) -> None:
+        from pyatv import exceptions as atv_exceptions
+        from pyatv.protocols.airplay.player import AirPlayPlayer
+
+        class FakeConn:
+            def __init__(self) -> None:
+                self.transport = object()
+
+            async def get(self, path: str):
+                raise atv_exceptions.AuthenticationError("not authenticated")
+
+        fake_conn = FakeConn()
+        p = AirPlayPlayer(SimpleNamespace(connection=fake_conn), SimpleNamespace())
+        task = asyncio.create_task(p._wait_for_media_to_end())
+        await asyncio.sleep(0.05)
+        self.assertFalse(task.done(), "Session should stay open instead of aborting on /playback-info 403")
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
 
 class TestQmlSafetyAndManifest(unittest.TestCase):
     def test_manifest_is_valid_json_with_expected_id(self) -> None:
