@@ -79,9 +79,9 @@ DEFAULT_CAST_PORT = 8765
 
 
 def validate_cast_target(target: str) -> str:
-    """Validate a gpu-screen-recorder -w target: 'portal', monitor name, or WxH+X+Y region."""
+    """Validate a gpu-screen-recorder -w target: 'slurp', 'portal', monitor name, or WxH+X+Y region."""
     cleaned = sanitize_text(target, 96).strip()
-    if cleaned == "portal":
+    if cleaned in ("portal", "slurp"):
         return cleaned
     if re.match(r"^\d{2,5}x\d{2,5}\+-?\d{1,5}\+-?\d{1,5}$", cleaned):
         return cleaned
@@ -126,17 +126,25 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
     """Enumerate Portal, Hyprland monitors, and open Hyprland windows for AirPlay casting."""
     gsr_bin = shutil.which("gpu-screen-recorder") or ""
     ffmpeg_bin = shutil.which("ffmpeg") or ""
+    slurp_bin = shutil.which("slurp") or ""
     hyprctl_bin = shutil.which("hyprctl") or ""
     lan_ip = detect_local_lan_ip(target_ip or "10.0.1.1")
-    sources: List[Dict[str, Any]] = [
-        {
-            "id": "portal",
-            "kind": "portal",
-            "target": "portal",
-            "label": "Pick Hyprland Window (Portal — follows window)",
-            "detail": "Opens Hyprland's native window picker; tracks the window even if moved or covered.",
-        }
-    ]
+    sources: List[Dict[str, Any]] = []
+    if slurp_bin:
+        sources.append({
+            "id": "slurp",
+            "kind": "region",
+            "target": "slurp",
+            "label": "Select Region (Crosshair — direct GPU capture)",
+            "detail": "Drag a box over any window or preview area using slurp + hardware KMS capture.",
+        })
+    sources.append({
+        "id": "portal",
+        "kind": "portal",
+        "target": "portal",
+        "label": "Pick Hyprland Window (Portal — follows window)",
+        "detail": "Opens Hyprland's native window picker; tracks the window even if moved or covered.",
+    })
 
     if hyprctl_bin:
         try:
@@ -215,6 +223,7 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
         "ufw_command": f"sudo ufw allow from {subnet} to any port {int(port)} proto tcp",
         "gsr_available": bool(gsr_bin),
         "ffmpeg_available": bool(ffmpeg_bin),
+        "slurp_available": bool(slurp_bin),
         "aiohttp_available": aiohttp is not None,
     }
 
@@ -336,6 +345,35 @@ class AirPlayCastManager:
         fps = 24 if fps <= 24 else (60 if fps >= 60 else 30)
         port = max(1024, min(65535, int(port or DEFAULT_CAST_PORT)))
 
+        # Interactive crosshair region picker via slurp -> direct KMS hardware capture
+        if valid_target == "slurp":
+            slurp_bin = shutil.which("slurp")
+            if not slurp_bin:
+                raise RuntimeError("slurp is not installed")
+            slurp_proc = await asyncio.create_subprocess_exec(
+                slurp_bin, "-f", "%wx%h+%x+%y",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                s_out, s_err = await asyncio.wait_for(slurp_proc.communicate(), timeout=60.0)
+            except asyncio.TimeoutError:
+                slurp_proc.kill()
+                raise RuntimeError("Region selection timed out")
+            if slurp_proc.returncode != 0:
+                raise RuntimeError("Region selection cancelled")
+            raw_region = s_out.decode("utf-8", errors="replace").strip()
+            m_reg = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", raw_region)
+            if not m_reg:
+                raise RuntimeError(f"Invalid region selected: {raw_region!r}")
+            rw = _even_dim(int(m_reg.group(1)))
+            rh = _even_dim(int(m_reg.group(2)))
+            rx = int(m_reg.group(3))
+            ry = int(m_reg.group(4))
+            valid_target = f"{rw}x{rh}+{rx}+{ry}"
+            label = f"Region {valid_target}"
+
         await self.stop()
         self._clean_hls_dir()
         self._gsr_err_lines = []
@@ -353,6 +391,8 @@ class AirPlayCastManager:
             valid_target,
             "-f",
             str(fps),
+            "-fm",
+            "cfr",
             "-k",
             "h264",
             "-keyint",
@@ -360,6 +400,8 @@ class AirPlayCastManager:
             "-c",
             "mpegts",
             "-cursor",
+            "yes",
+            "-fallback-cpu-encoding",
             "yes",
         ]
         if audio:
@@ -372,6 +414,12 @@ class AirPlayCastManager:
             "-hide_banner",
             "-loglevel",
             "error",
+            "-fflags",
+            "nobuffer",
+            "-probesize",
+            "512000",
+            "-analyzeduration",
+            "1000000",
             "-f",
             "mpegts",
             "-i",
@@ -415,7 +463,7 @@ class AirPlayCastManager:
         self._stderr_task = asyncio.create_task(self._drain_stderr(self._gsr_proc.stderr))
 
         # Wait until HLS playlist has at least one .ts segment (longer timeout for interactive Portal picker)
-        wait_sec = 25.0 if valid_target == "portal" else 8.0
+        wait_sec = 60.0 if valid_target == "portal" else 12.0
         deadline = asyncio.get_running_loop().time() + wait_sec
         ready = False
         while asyncio.get_running_loop().time() < deadline:

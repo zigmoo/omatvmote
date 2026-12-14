@@ -983,9 +983,11 @@ FloatingWindow {
             return
         }
         castStarting = true
-        statusMessage = target === "portal"
-            ? "Choose a Hyprland window in the portal picker…"
-            : ("Starting AirPlay cast (" + (label || target) + ")…")
+        statusMessage = target === "slurp"
+            ? "Drag a box over the window or area to cast…"
+            : (target === "portal"
+                ? "Choose a Hyprland window in the portal picker…"
+                : ("Starting AirPlay cast (" + (label || target) + ")…"))
         sendWorkerCommand({
             cmd: "cast_start",
             target: String(target || "portal"),
@@ -3888,22 +3890,35 @@ FloatingWindow {
                                         }
                                     }
 
-                                    // Primary Portal Window Picker + Stop Cast row
+                                    // Primary Crosshair Region + Portal Window Picker + Stop Cast row
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 8
 
                                         RemoteButton {
-                                            objectName: "castPortalButton"
+                                            objectName: "castRegionButton"
                                             Layout.fillWidth: true
-                                            iconText: "󰍹"
-                                            labelText: window.castStarting ? "Waiting for window…" : "Pick Hyprland Window (Portal)"
+                                            iconText: "󰩭"
+                                            labelText: window.castStarting ? "Selecting…" : "Select Region (Crosshair)"
                                             emphasized: !window.castActive
                                             featureSupported: window.connected && window.castGsrAvailable && window.castFfmpegAvailable
                                             implicitHeight: 34; iconSize: 14; labelSize: 11
                                             fillColor: window.castActive ? window.surfaceRaised : window.themeAccent
                                             hoverColor: window.surfaceHover
                                             accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                            onTriggered: window.startCast("slurp", "Selected Region")
+                                        }
+
+                                        RemoteButton {
+                                            objectName: "castPortalButton"
+                                            Layout.fillWidth: true
+                                            iconText: "󰍹"
+                                            labelText: "Pick Window (Portal)"
+                                            featureSupported: window.connected && window.castGsrAvailable && window.castFfmpegAvailable
+                                            implicitHeight: 34; iconSize: 14; labelSize: 11
+                                            fillColor: window.surfaceRaised
+                                            hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
                                             onTriggered: window.startCast("portal", "Hyprland Window (Portal)")
                                         }
 

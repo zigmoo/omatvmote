@@ -453,6 +453,7 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertLess(win_src.index('tab.about'), win_src.index('tab.readme'))
 
     def test_cast_target_validation_and_source_listing(self) -> None:
+        self.assertEqual(worker_mod.validate_cast_target("slurp"), "slurp")
         self.assertEqual(worker_mod.validate_cast_target("portal"), "portal")
         self.assertEqual(worker_mod.validate_cast_target("DP-11"), "DP-11")
         self.assertEqual(worker_mod.validate_cast_target("640x360+1280+350"), "640x360+1280+350")
@@ -462,7 +463,7 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         sources = worker_mod.list_hyprland_cast_sources("10.0.1.67", 8765)
         self.assertEqual(sources["port"], 8765)
         self.assertGreaterEqual(len(sources["sources"]), 1)
-        self.assertEqual(sources["sources"][0]["id"], "portal")
+        self.assertIn("portal", [s["id"] for s in sources["sources"]])
 
 
 if __name__ == "__main__":
