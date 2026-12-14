@@ -443,6 +443,8 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
 
         win_src = (PLUGIN_ROOT / "ui" / "OmaTvMoteWindow.qml").read_text(encoding="utf-8")
         self.assertIn("ReadmePanel {", win_src)
+        self.assertIn("id: keySink", win_src)
+        self.assertIn("keySink.forceActiveFocus()", win_src)
         self.assertLess(win_src.index("AboutPanel {"), win_src.index("ReadmePanel {"))
         self.assertLess(win_src.index('tab.about'), win_src.index('tab.readme'))
 

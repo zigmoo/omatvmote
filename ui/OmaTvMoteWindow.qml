@@ -998,8 +998,15 @@ FloatingWindow {
         selectSection(allNavOrder[nextIdx])
     }
 
+    onActiveChanged: {
+        if (active && !isTypingInField()) {
+            Qt.callLater(refocusSurface)
+        }
+    }
+
     function refocusSurface() {
-        if (navRoot) navRoot.forceActiveFocus()
+        if (keySink) keySink.forceActiveFocus()
+        else if (navRoot) navRoot.forceActiveFocus()
     }
 
     function activeScrollFlickable() {
@@ -1376,7 +1383,7 @@ FloatingWindow {
     }
 
     function isTypingInField() {
-        var focused = titlebar.Window.activeFocusItem
+        var focused = window.activeFocusItem || (titlebar ? titlebar.Window.activeFocusItem : null)
         return (focused instanceof TextInput) || (focused instanceof TextEdit)
     }
 
@@ -1386,6 +1393,14 @@ FloatingWindow {
         anchors.fill: parent
         focus: true
         Keys.onPressed: function(event) { window.handleNavigationKey(event) }
+
+        // Dedicated non-input focus sink inside FocusScope: calling keySink.forceActiveFocus()
+        // explicitly clears focus from any sibling TextField (quickTextField, liveTypeInput, etc.)
+        // instead of FocusScope handing focus right back to the last focused TextField.
+        Item {
+            id: keySink
+            focus: true
+        }
 
         MouseArea {
             anchors.fill: parent
@@ -1560,6 +1575,10 @@ FloatingWindow {
                                     if (picked && picked.address)
                                         window.connectToAddress(picked.address, picked.identifier)
                                     window.refocusSurface()
+                                }
+                                Connections {
+                                    target: deviceSelectorCombo.popup
+                                    function onClosed() { Qt.callLater(window.refocusSurface) }
                                 }
 
                                 contentItem: PlainText {
@@ -3107,6 +3126,7 @@ FloatingWindow {
                                             onTriggered: {
                                                 window.sendKeyboardOp("append", quickTextField.text)
                                                 quickTextField.text = ""
+                                                window.refocusSurface()
                                             }
                                         }
 
@@ -3116,7 +3136,10 @@ FloatingWindow {
                                             implicitHeight: 30; labelSize: 11
                                             fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
                                             accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.surfaceBorder
-                                            onTriggered: window.sendKeyboardOp("clear", "")
+                                            onTriggered: {
+                                                window.sendKeyboardOp("clear", "")
+                                                window.refocusSurface()
+                                            }
                                         }
                                     }
                                 }
