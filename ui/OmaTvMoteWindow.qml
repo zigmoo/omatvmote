@@ -4207,7 +4207,7 @@ FloatingWindow {
 
                                                 CopyButton {
                                                     textToCopy: window.castStreamUrl
-                                                    tooltipText: "Copy local HLS stream URL"
+                                                    tooltipText: "Copy HLS stream URL (or open /preview in browser)"
                                                     iconSize: 12
                                                     fillColor: "transparent"; hoverColor: window.surfaceHover
                                                     accentColor: window.themeAccent; textColor: window.themeAccent
@@ -4215,7 +4215,9 @@ FloatingWindow {
                                                 }
                                                 PlainText {
                                                     Layout.fillWidth: true
-                                                    text: (window.castAppClass ? ("[" + window.castAppClass + "] · ") : "") + "H.264 HLS → " + window.castStreamUrl
+                                                    text: (window.castAppClass ? ("[" + window.castAppClass + "] · ") : "")
+                                                        + "H.264+AAC HLS → " + window.castStreamUrl
+                                                        + "  (browser: /preview)"
                                                     color: window.themeMuted
                                                     font.pixelSize: 10
                                                     elide: Text.ElideMiddle

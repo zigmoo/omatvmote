@@ -70,7 +70,11 @@ Scope {
                 port: panel.castPort,
                 ufwCommand: panel.castUfwCommand,
                 active: panel.castActive,
+                sourceType: panel.castSourceType,
+                sourceName: panel.castSourceName,
+                resolution: panel.castResolution,
                 streamUrl: panel.castStreamUrl,
+                httpHits: panel.castHttpHits,
                 sources: panel.castSources
             })
         }

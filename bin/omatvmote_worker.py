@@ -638,6 +638,22 @@ class AirPlayCastManager:
 
         hls_dir = self.hls_dir
 
+        async def handle_preview(request: Any) -> Any:
+            html = (
+                "<!doctype html><html><head><meta charset='utf-8'><title>OmaTVMote AirPlay Preview</title>"
+                "<style>body{margin:0;background:#111;color:#eee;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh}"
+                "video{max-width:96vw;max-height:86vh;background:#000;border:1px solid #333;border-radius:8px}"
+                "p{font-size:12px;color:#9ca3af;margin:8px 0 0}</style>"
+                "<script src='https://cdn.jsdelivr.net/npm/hls.js@1'></script></head><body>"
+                "<video id='v' controls autoplay muted playsinline></video>"
+                "<p>Live HLS preview: /stream.m3u8</p>"
+                "<script>const v=document.getElementById('v'),u='/stream.m3u8';"
+                "if(v.canPlayType('application/vnd.apple.mpegurl')){v.src=u;v.play().catch(()=>{});}"
+                "else if(window.Hls&&Hls.isSupported()){const h=new Hls({lowLatencyMode:true});h.loadSource(u);h.attachMedia(v);h.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));}"
+                "</script></body></html>"
+            )
+            return web.Response(text=html, content_type="text/html")
+
         async def handle_hls(request: Any) -> Any:
             fname = Path(request.match_info.get("name", "")).name
             peer = request.remote or "?"
@@ -663,6 +679,8 @@ class AirPlayCastManager:
             )
 
         app = web.Application()
+        app.router.add_get("/", handle_preview)
+        app.router.add_get("/preview", handle_preview)
         app.router.add_get("/{name}", handle_hls)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
@@ -819,33 +837,83 @@ class AirPlayCastManager:
         gsr_cmd.extend(["-o", "/dev/stdout"])
 
         playlist_path = self.hls_dir / "stream.m3u8"
-        ffmpeg_cmd = [
-            ffmpeg_bin,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-fflags",
-            "nobuffer",
-            "-probesize",
-            "512000",
-            "-analyzeduration",
-            "1000000",
-            "-f",
-            "mpegts",
-            "-i",
-            "pipe:0",
-            "-c",
-            "copy",
-            "-f",
-            "hls",
-            "-hls_time",
-            "2",
-            "-hls_list_size",
-            "8",
-            "-hls_flags",
-            "delete_segments+independent_segments+omit_endlist+temp_file",
-            str(playlist_path),
-        ]
+        if audio:
+            ffmpeg_cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-fflags",
+                "nobuffer",
+                "-probesize",
+                "512000",
+                "-analyzeduration",
+                "1000000",
+                "-f",
+                "mpegts",
+                "-i",
+                "pipe:0",
+                "-c",
+                "copy",
+                "-f",
+                "hls",
+                "-hls_time",
+                "2",
+                "-hls_list_size",
+                "8",
+                "-hls_flags",
+                "delete_segments+omit_endlist+temp_file",
+                str(playlist_path),
+            ]
+        else:
+            # Synthesize a lightweight silent stereo 44.1kHz AAC audio track so tvOS AVPlayer
+            # has an audio clock reference and never hangs on the loading spinner.
+            ffmpeg_cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-fflags",
+                "nobuffer+genpts",
+                "-probesize",
+                "512000",
+                "-analyzeduration",
+                "1000000",
+                "-f",
+                "mpegts",
+                "-i",
+                "pipe:0",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                "-shortest",
+                "-avoid_negative_ts",
+                "make_zero",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-f",
+                "hls",
+                "-hls_time",
+                "2",
+                "-hls_list_size",
+                "8",
+                "-hls_flags",
+                "delete_segments+omit_endlist+temp_file",
+                str(playlist_path),
+            ]
 
         try:
             self._gsr_proc = await asyncio.create_subprocess_exec(
