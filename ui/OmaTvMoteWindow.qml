@@ -156,6 +156,14 @@ FloatingWindow {
     property int castFps: 30
     property bool castIncludeAudio: false
 
+    // Two-step UFW firewall authorization state (polkit fingerprint/password -> open LAN port)
+    property bool fwUfwActive: true
+    property bool fwPortOpen: false
+    property bool fwAuthorized: false
+    property bool fwBusy: false
+    property string fwSubnet: "10.0.1.0/24"
+    property bool fwPkexecAvailable: true
+
     property int nextReqId: 1
     property var pendingCommands: []
 
@@ -603,6 +611,7 @@ FloatingWindow {
             if (cmd === "connect") connecting = false
             if (cmd === "refresh") refreshing = false
             if (cmd === "cast_start" || cmd === "cast_stop") castStarting = false
+            if (cmd === "firewall_auth" || cmd === "firewall_open" || cmd === "firewall_cancel") fwBusy = false
             if (cmd === "about") loadingAbout = false
             if (cmd === "readme") loadingReadme = false
 
@@ -701,15 +710,25 @@ FloatingWindow {
             } else if (cmd === "cast_sources") {
                 castSources = data.sources || []
                 if (data.lan_ip) castLanIp = String(data.lan_ip)
+                if (data.subnet) fwSubnet = String(data.subnet)
                 if (data.port) castPort = Number(data.port)
                 if (data.ufw_command) castUfwCommand = String(data.ufw_command)
                 castGsrAvailable = !!data.gsr_available
                 castFfmpegAvailable = !!data.ffmpeg_available
+                if (data.firewall) applyFirewallPayload(data.firewall)
                 if (data.cast) {
                     castActive = !!data.cast.active
                     castLabel = String(data.cast.label || "")
                     castStreamUrl = String(data.cast.stream_url || "")
                 }
+            } else if (cmd === "firewall_status" || cmd === "firewall_auth" || cmd === "firewall_open" || cmd === "firewall_cancel") {
+                if (data.firewall) applyFirewallPayload(data.firewall)
+                if (cmd === "firewall_auth" && fwAuthorized)
+                    statusMessage = "Authorized! Click 'Open LAN Port " + castPort + "' to allow AirPlay HLS from " + fwSubnet
+                else if (cmd === "firewall_open" && fwPortOpen)
+                    statusMessage = "Opened LAN TCP port " + castPort + " (" + fwSubnet + ") in UFW"
+                else if (cmd === "firewall_cancel")
+                    statusMessage = "Firewall authorization cancelled"
             } else if (cmd === "cast_start" || cmd === "cast_stop" || cmd === "cast_status") {
                 var cs = data.cast || {}
                 castActive = !!cs.active
@@ -1002,6 +1021,37 @@ FloatingWindow {
         refocusSurface()
         castStarting = false
         sendWorkerCommand({ cmd: "cast_stop" })
+    }
+
+    function applyFirewallPayload(fw) {
+        if (!fw) return
+        if (fw.ufw_active !== undefined) fwUfwActive = !!fw.ufw_active
+        if (fw.port_open !== undefined) fwPortOpen = !!fw.port_open
+        if (fw.authorized !== undefined) fwAuthorized = !!fw.authorized
+        if (fw.subnet) fwSubnet = String(fw.subnet)
+        if (fw.pkexec_available !== undefined) fwPkexecAvailable = !!fw.pkexec_available
+    }
+
+    function authorizeFirewall() {
+        refocusSurface()
+        fwBusy = true
+        statusMessage = "Waiting for fingerprint or password authorization…"
+        sendWorkerCommand({ cmd: "firewall_auth", subnet: fwSubnet, port: castPort })
+    }
+
+    function openFirewallPort() {
+        refocusSurface()
+        if (!fwAuthorized) return
+        fwBusy = true
+        statusMessage = "Opening LAN TCP port " + castPort + " in UFW…"
+        sendWorkerCommand({ cmd: "firewall_open" })
+    }
+
+    function cancelFirewallAuth() {
+        refocusSurface()
+        fwBusy = false
+        fwAuthorized = false
+        sendWorkerCommand({ cmd: "firewall_cancel" })
     }
 
     function startPairing(address, protocol) {
@@ -4053,26 +4103,132 @@ FloatingWindow {
                                         }
                                     }
 
-                                    // Compact UFW / latency helper
-                                    RowLayout {
+                                    // Two-step UFW LAN Firewall Authorization & Open Port Bar
+                                    Rectangle {
+                                        id: fwAuthCard
+                                        objectName: "fwAuthCard"
                                         Layout.fillWidth: true
-                                        spacing: 6
+                                        implicitHeight: fwCol.implicitHeight + 14
+                                        radius: 8
+                                        color: window.fwPortOpen
+                                            ? Qt.alpha("#22c55e", 0.10)
+                                            : (window.fwAuthorized ? Qt.alpha(window.themeAccent, 0.14) : Qt.alpha(window.themeWarning, 0.10))
+                                        border.color: window.fwPortOpen
+                                            ? Qt.alpha("#22c55e", 0.45)
+                                            : (window.fwAuthorized ? Qt.alpha("#22c55e", 0.65) : Qt.alpha(window.themeWarning, 0.45))
 
-                                        CopyButton {
-                                            objectName: "copyCastUfwButton"
-                                            textToCopy: window.castUfwCommand
-                                            tooltipText: "Copy one-time UFW LAN firewall rule"
-                                            iconSize: 12
-                                            fillColor: "transparent"; hoverColor: window.surfaceHover
-                                            accentColor: window.themeAccent; textColor: window.themeMuted
-                                            onCopiedDone: window.refocusSurface()
-                                        }
-                                        PlainText {
-                                            Layout.fillWidth: true
-                                            text: "HLS (~3–6s buffer). If UFW blocks TV playback, run once: " + window.castUfwCommand
-                                            color: window.themeMuted
-                                            font.pixelSize: 10
-                                            elide: Text.ElideRight
+                                        ColumnLayout {
+                                            id: fwCol
+                                            anchors.fill: parent
+                                            anchors.margins: 7
+                                            spacing: 6
+
+                                            // Already open state
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                visible: window.fwPortOpen
+                                                spacing: 6
+                                                PlainText { text: "󰄬"; color: "#22c55e"; font.pixelSize: 13; font.bold: true }
+                                                PlainText {
+                                                    Layout.fillWidth: true
+                                                    text: "LAN Firewall Ready — TCP " + window.castPort + " open for " + window.fwSubnet + " (~3–6s HLS buffer)"
+                                                    color: window.themeForeground
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            // Closed state: 2-step Authorize (Fingerprint/Password) -> Open Firewall Port
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                visible: !window.fwPortOpen
+                                                spacing: 6
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+                                                    PlainText {
+                                                        text: window.fwAuthorized ? "󰄬" : "󰒄"
+                                                        color: window.fwAuthorized ? "#22c55e" : window.themeWarning
+                                                        font.pixelSize: 13
+                                                    }
+                                                    PlainText {
+                                                        Layout.fillWidth: true
+                                                        wrapMode: Text.WordWrap
+                                                        color: window.themeForeground
+                                                        font.pixelSize: 10
+                                                        text: window.fwAuthorized
+                                                            ? ("Auth granted (60s) — click Step 2 to open LAN TCP port " + window.castPort + " for " + window.fwSubnet + ".")
+                                                            : ("UFW is blocking LAN TCP port " + window.castPort + ". Authorize with fingerprint/password, then open the port:")
+                                                    }
+                                                    CopyButton {
+                                                        objectName: "copyCastUfwButton"
+                                                        textToCopy: window.castUfwCommand
+                                                        tooltipText: "Copy manual sudo ufw command"
+                                                        iconSize: 12
+                                                        fillColor: "transparent"; hoverColor: window.surfaceHover
+                                                        accentColor: window.themeAccent; textColor: window.themeMuted
+                                                        onCopiedDone: window.refocusSurface()
+                                                    }
+                                                }
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 8
+
+                                                    RemoteButton {
+                                                        objectName: "fwAuthButton"
+                                                        Layout.fillWidth: true
+                                                        iconText: window.fwAuthorized ? "󰄬" : "󰈷"
+                                                        labelText: window.fwBusy && !window.fwAuthorized
+                                                            ? "Authorizing…"
+                                                            : (window.fwAuthorized ? "1. Authorized" : "1. Authorize (Fingerprint / Password)")
+                                                        active: window.fwAuthorized
+                                                        emphasized: !window.fwAuthorized && !window.fwBusy
+                                                        featureSupported: window.fwPkexecAvailable && !window.fwBusy
+                                                        implicitHeight: 30; iconSize: 13; labelSize: 11
+                                                        fillColor: window.fwAuthorized ? Qt.alpha("#22c55e", 0.22) : window.themeWarning
+                                                        hoverColor: window.surfaceHover
+                                                        accentColor: window.fwAuthorized ? "#22c55e" : window.themeWarning
+                                                        textColor: window.themeForeground
+                                                        borderColor: window.fwAuthorized ? "#22c55e" : window.themeWarning
+                                                        onTriggered: {
+                                                            if (!window.fwBusy && !window.fwAuthorized)
+                                                                window.authorizeFirewall()
+                                                        }
+                                                    }
+
+                                                    RemoteButton {
+                                                        objectName: "fwOpenPortButton"
+                                                        Layout.fillWidth: true
+                                                        iconText: window.fwAuthorized ? "󰒃" : "󰌾"
+                                                        labelText: (window.fwBusy && window.fwAuthorized)
+                                                            ? "Opening Port…"
+                                                            : ("2. Open LAN Port " + window.castPort)
+                                                        emphasized: window.fwAuthorized && !window.fwBusy
+                                                        featureSupported: window.fwAuthorized && !window.fwBusy
+                                                        implicitHeight: 30; iconSize: 13; labelSize: 11
+                                                        fillColor: window.fwAuthorized ? "#22c55e" : window.surfaceRaised
+                                                        hoverColor: window.surfaceHover
+                                                        accentColor: window.fwAuthorized ? "#22c55e" : window.surfaceBorder
+                                                        textColor: window.themeForeground
+                                                        borderColor: window.fwAuthorized ? "#22c55e" : window.surfaceBorder
+                                                        onTriggered: {
+                                                            if (window.fwAuthorized && !window.fwBusy)
+                                                                window.openFirewallPort()
+                                                        }
+                                                    }
+
+                                                    RemoteButton {
+                                                        visible: window.fwAuthorized && !window.fwBusy
+                                                        labelText: "Cancel"
+                                                        implicitHeight: 30; labelSize: 10
+                                                        fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                        accentColor: window.themeUrgent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                                        onTriggered: window.cancelFirewallAuth()
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

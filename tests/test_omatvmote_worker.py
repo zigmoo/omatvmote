@@ -449,8 +449,31 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertIn('objectName: "streamAirPlayPairBanner"', win_src)
         self.assertIn('objectName: "castWindowCard"', win_src)
         self.assertIn('objectName: "castPortalButton"', win_src)
+        self.assertIn('objectName: "fwAuthButton"', win_src)
+        self.assertIn('objectName: "fwOpenPortButton"', win_src)
         self.assertLess(win_src.index("AboutPanel {"), win_src.index("ReadmePanel {"))
         self.assertLess(win_src.index('tab.about'), win_src.index('tab.readme'))
+
+    def test_ufw_gate_validates_private_lan_subnet_and_port(self) -> None:
+        gate_spec = importlib.util.spec_from_file_location(
+            "omatvmote_ufw_gate", PLUGIN_ROOT / "bin" / "omatvmote_ufw_gate.py"
+        )
+        assert gate_spec and gate_spec.loader
+        gate = importlib.util.module_from_spec(gate_spec)
+        gate_spec.loader.exec_module(gate)
+
+        self.assertEqual(gate.validate_private_subnet("10.0.1.0/24"), "10.0.1.0/24")
+        self.assertEqual(gate.validate_private_subnet("192.168.1.0/24"), "192.168.1.0/24")
+        self.assertEqual(gate.validate_port("8765"), 8765)
+        for bad_net in ("0.0.0.0/0", "8.8.8.0/24", "10.0.0.0/16", "10.0.1.5/24", "10.0.1.0/24; id"):
+            with self.assertRaises(ValueError):
+                gate.validate_private_subnet(bad_net)
+        for bad_port in ("22", "80", "0", "70000", "abc"):
+            with self.assertRaises(ValueError):
+                gate.validate_port(bad_port)
+        fw_state = worker_mod.check_ufw_port_state(8765, "10.0.1.0/24")
+        self.assertEqual(fw_state["port"], 8765)
+        self.assertIn("port_open", fw_state)
 
     def test_cast_target_validation_and_source_listing(self) -> None:
         self.assertEqual(worker_mod.validate_cast_target("slurp"), "slurp")

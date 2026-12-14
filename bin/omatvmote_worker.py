@@ -266,16 +266,204 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
             pass
 
     subnet = ".".join(lan_ip.split(".")[:3]) + ".0/24" if lan_ip.count(".") == 3 else "10.0.1.0/24"
+    fw_info = check_ufw_port_state(port=int(port), subnet=subnet)
     return {
         "sources": sources,
         "lan_ip": lan_ip,
+        "subnet": subnet,
         "port": int(port),
         "ufw_command": f"sudo ufw allow from {subnet} to any port {int(port)} proto tcp",
+        "firewall": fw_info,
         "gsr_available": bool(gsr_bin),
         "ffmpeg_available": bool(ffmpeg_bin),
         "slurp_available": bool(slurp_bin),
         "aiohttp_available": aiohttp is not None,
     }
+
+
+def check_ufw_port_state(port: int = DEFAULT_CAST_PORT, subnet: str = "10.0.1.0/24") -> Dict[str, Any]:
+    """Read-only check of whether UFW is active and TCP port is already allowed."""
+    ufw_active = False
+    try:
+        st = subprocess.run(
+            ["systemctl", "is-active", "ufw"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        ufw_active = st.stdout.strip() == "active"
+    except Exception:
+        ufw_active = False
+
+    port_open = False
+    rules_path = Path("/etc/ufw/user.rules")
+    try:
+        if rules_path.is_file():
+            content = rules_path.read_text(encoding="utf-8", errors="ignore")
+            pat = re.compile(rf"--dport\s+{int(port)}\b.*-j\s+ACCEPT")
+            for line in content.splitlines():
+                if pat.search(line):
+                    port_open = True
+                    break
+    except Exception:
+        pass
+
+    return {
+        "ufw_active": ufw_active,
+        "port": int(port),
+        "subnet": subnet,
+        "port_open": port_open or (not ufw_active),
+        "pkexec_available": bool(shutil.which("pkexec")),
+        "ufw_available": bool(shutil.which("ufw")),
+    }
+
+
+class UfwAuthGateManager:
+    """Two-step polkit gate: Step 1 authorizes via pkexec (fingerprint/password); Step 2 applies ufw allow."""
+
+    def __init__(self) -> None:
+        self._proc: Any = None
+        self.authorized: bool = False
+        self.subnet: str = ""
+        self.port: int = DEFAULT_CAST_PORT
+        self._gate_script: Path = (Path(__file__).resolve().parent / "omatvmote_ufw_gate.py").resolve()
+
+    def is_alive(self) -> bool:
+        alive = bool(self.authorized and self._proc is not None and self._proc.returncode is None)
+        if self.authorized and not alive:
+            self.authorized = False
+            self._proc = None
+        return alive
+
+    def state(self, lan_ip: str = "", port: int = DEFAULT_CAST_PORT) -> Dict[str, Any]:
+        subnet = ".".join(lan_ip.split(".")[:3]) + ".0/24" if lan_ip.count(".") == 3 else (self.subnet or "10.0.1.0/24")
+        info = check_ufw_port_state(port=port, subnet=subnet)
+        info["authorized"] = self.is_alive()
+        return info
+
+    async def authorize(self, *, subnet: str, port: int = DEFAULT_CAST_PORT) -> Dict[str, Any]:
+        await self.cancel()
+        pkexec_bin = shutil.which("pkexec")
+        if not pkexec_bin:
+            raise RuntimeError("pkexec is not installed")
+        if not self._gate_script.is_file():
+            raise RuntimeError(f"Missing UFW gate helper: {self._gate_script}")
+        # Validate private /24 subnet & port before invoking pkexec
+        net = ipaddress.IPv4Network(subnet.strip(), strict=True)
+        if net.prefixlen != 24 or not net.is_private:
+            raise ValueError(f"Only private /24 LAN subnets are allowed: {subnet!r}")
+        port = max(1024, min(65535, int(port)))
+
+        cmd = ["/usr/bin/python3", str(self._gate_script), str(net), str(port)]
+        omarchy_shell = shutil.which("omarchy-shell")
+        if omarchy_shell:
+            try:
+                expect_proc = await asyncio.create_subprocess_exec(
+                    omarchy_shell,
+                    "-q",
+                    "omarchy.polkit",
+                    "expect",
+                    " ".join(cmd),
+                    f"OmaTVMote: authorize opening LAN TCP port {port} for AirPlay casting",
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(expect_proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+
+        proc = await asyncio.create_subprocess_exec(
+            pkexec_bin,
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            raw_line = await asyncio.wait_for(proc.stdout.readline(), timeout=65.0)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            raise RuntimeError("Authentication timed out")
+
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if line != "AUTHORIZED":
+            err_bytes = b""
+            try:
+                err_bytes = await asyncio.wait_for(proc.stderr.read(), timeout=2.0)
+            except Exception:
+                pass
+            await proc.wait()
+            err_msg = err_bytes.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(err_msg or "Authentication was cancelled or denied")
+
+        self._proc = proc
+        self.authorized = True
+        self.subnet = str(net)
+        self.port = port
+        info = check_ufw_port_state(port=port, subnet=str(net))
+        info["authorized"] = True
+        return info
+
+    async def apply_open(self) -> Dict[str, Any]:
+        if not self.is_alive() or self._proc is None or self._proc.stdin is None:
+            raise RuntimeError("Authorization expired — click Authorize first")
+        proc = self._proc
+        subnet = self.subnet
+        port = self.port
+        self._proc = None
+        self.authorized = False
+        try:
+            proc.stdin.write(b"APPLY\n")
+            await proc.stdin.drain()
+            proc.stdin.close()
+        except Exception as exc:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            raise RuntimeError(f"Failed to send command to authorized gate: {exc}") from exc
+
+        try:
+            out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            raise RuntimeError("Timed out applying UFW firewall rule")
+
+        out_str = out_bytes.decode("utf-8", errors="replace").strip()
+        err_str = err_bytes.decode("utf-8", errors="replace").strip()
+        if proc.returncode != 0 or "APPLIED" not in out_str:
+            raise RuntimeError(err_str or out_str or f"UFW rule failed (exit {proc.returncode})")
+
+        info = check_ufw_port_state(port=port, subnet=subnet)
+        info["authorized"] = False
+        info["applied"] = True
+        return info
+
+    async def cancel(self) -> Dict[str, Any]:
+        proc = self._proc
+        self._proc = None
+        self.authorized = False
+        if proc is not None and proc.returncode is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(b"CANCEL\n")
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return check_ufw_port_state(port=self.port, subnet=self.subnet or "10.0.1.0/24")
 
 
 class AirPlayCastManager:
@@ -1624,6 +1812,7 @@ class OmaTvMoteWorker:
         self.last_artwork_id: Optional[str] = None
         self.artwork_dir: Path = resolve_artwork_dir()
         self.caster: AirPlayCastManager = AirPlayCastManager()
+        self.fw_gate: UfwAuthGateManager = UfwAuthGateManager()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def emit(self, payload: Dict[str, Any]) -> None:
@@ -2411,8 +2600,32 @@ class OmaTvMoteWorker:
         addr = str(getattr(self.active_config, "address", "") or "") if self.active_config else ""
         port = int(req.get("port") or DEFAULT_CAST_PORT)
         data = list_hyprland_cast_sources(target_ip=addr, port=port)
+        data["firewall"]["authorized"] = self.fw_gate.is_alive()
         data["cast"] = self.caster.state()
         return data
+
+    async def cmd_firewall_status(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        addr = str(getattr(self.active_config, "address", "") or "") if self.active_config else ""
+        lan_ip = detect_local_lan_ip(addr or "10.0.1.1")
+        port = int(req.get("port") or DEFAULT_CAST_PORT)
+        return {"firewall": self.fw_gate.state(lan_ip=lan_ip, port=port)}
+
+    async def cmd_firewall_auth(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        addr = str(getattr(self.active_config, "address", "") or "") if self.active_config else ""
+        lan_ip = detect_local_lan_ip(addr or "10.0.1.1")
+        subnet = str(req.get("subnet") or (".".join(lan_ip.split(".")[:3]) + ".0/24"))
+        port = int(req.get("port") or DEFAULT_CAST_PORT)
+        fw = await self.fw_gate.authorize(subnet=subnet, port=port)
+        return {"firewall": fw}
+
+    async def cmd_firewall_open(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        fw = await self.fw_gate.apply_open()
+        return {"firewall": fw}
+
+    async def cmd_firewall_cancel(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        fw = await self.fw_gate.cancel()
+        fw["authorized"] = False
+        return {"firewall": fw}
 
     async def cmd_cast_status(self, req: Dict[str, Any]) -> Dict[str, Any]:
         return {"cast": self.caster.state()}
@@ -2478,6 +2691,10 @@ class OmaTvMoteWorker:
             "cast_start": self.cmd_cast_start,
             "cast_stop": self.cmd_cast_stop,
             "cast_status": self.cmd_cast_status,
+            "firewall_status": self.cmd_firewall_status,
+            "firewall_auth": self.cmd_firewall_auth,
+            "firewall_open": self.cmd_firewall_open,
+            "firewall_cancel": self.cmd_firewall_cancel,
             "pair_begin": self.cmd_pair_begin,
             "pair_finish": self.cmd_pair_finish,
             "pair_cancel": self.cmd_pair_cancel,
@@ -2511,6 +2728,7 @@ class OmaTvMoteWorker:
             }
 
     async def shutdown(self) -> None:
+        await self.fw_gate.cancel()
         await self.caster.stop()
         await self._close_pairing()
         await self._close_active()
