@@ -67,9 +67,10 @@ ScrollView {
         return [
             { k: "Author", v: val(aboutData ? aboutData.author : "Jason Benjamin Ziegler Sr") },
             { k: "License", v: val(aboutData ? aboutData.license : "Apache-2.0") },
+            { k: "DIL Project", v: "MooLab (moolab)" },
             { k: "DIL Task ID", v: taskUrl ? (taskId + "  (" + taskUrl + ")") : taskId },
-            { k: "Project", v: "MooLab · Omarchy Shell Plugin Ecosystem (DIL)" },
-            { k: "Active Symlink", v: "~/.config/omarchy/plugins/moo.omatvmote" }
+            { k: "Target Desktop", v: "Omarchy Shell (third-party plugin · id: moo.omatvmote)" },
+            { k: "Omarchy Symlink", v: "~/.config/omarchy/plugins/moo.omatvmote -> ~/dil/plugins/omatvmote" }
         ]
     }
 
