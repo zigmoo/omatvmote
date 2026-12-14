@@ -1378,6 +1378,38 @@ class AirPlayCastManager:
             await self.stop()
             raise RuntimeError(f"AirPlay cast did not start: {err_tail}")
 
+        # Auto-probe actual encoded resolution (fills in resolution for Portal & Monitor casts)
+        if not src_res:
+            ffprobe_bin = shutil.which("ffprobe")
+            if ffprobe_bin:
+                ts_files = sorted(
+                    (p for p in self.hls_dir.glob("*.ts") if p.is_file() and p.stat().st_size > 1024),
+                    key=lambda p: p.stat().st_mtime,
+                )
+                if ts_files:
+                    try:
+                        p_probe = await asyncio.create_subprocess_exec(
+                            ffprobe_bin,
+                            "-v",
+                            "error",
+                            "-select_streams",
+                            "v:0",
+                            "-show_entries",
+                            "stream=width,height",
+                            "-of",
+                            "csv=p=0:s=x",
+                            str(ts_files[-1]),
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        p_out, _ = await asyncio.wait_for(p_probe.communicate(), timeout=2.0)
+                        dim_txt = p_out.decode("utf-8", errors="ignore").strip().splitlines()
+                        if dim_txt and re.match(r"^\d+x\d+$", dim_txt[0].strip()):
+                            pw, ph = dim_txt[0].strip().split("x", 1)
+                            src_res = f"{pw}×{ph}"
+                    except Exception:
+                        pass
+
         self.active = True
         self.target = valid_target
         self.label = sanitize_text(label or valid_target, 96)

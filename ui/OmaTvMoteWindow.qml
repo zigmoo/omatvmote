@@ -179,6 +179,7 @@ FloatingWindow {
     property string castSnapshotUrl: ""
     property bool castInlinePreviewOpen: false
     property bool castInlinePreviewMuted: true
+    property int castThumbTick: 0
     property var castHttpHits: []
     property int castFps: 30
     property bool castIncludeAudio: false
@@ -370,8 +371,15 @@ FloatingWindow {
         }
         return dropdownDevices.length > 0 ? 0 : -1
     }
-    readonly property string deviceState: playingData && playingData.device_state ? String(playingData.device_state) : "Idle"
-    readonly property string nowPlayingTitle: playingData && playingData.title ? String(playingData.title) : ""
+    readonly property string deviceState: (playingData && playingData.device_state && playingData.device_state !== "Idle")
+        ? String(playingData.device_state)
+        : (castActive ? "Playing" : (playingData && playingData.device_state ? String(playingData.device_state) : "Idle"))
+    readonly property string nowPlayingTitle: {
+        var t = playingData && playingData.title ? String(playingData.title) : ""
+        if (t.length > 0) return t
+        if (castActive) return castSourceName || castLabel
+        return ""
+    }
 
     readonly property var savedHosts: {
         try {
@@ -1577,6 +1585,14 @@ FloatingWindow {
     }
 
     Timer {
+        id: castThumbTimer
+        interval: 3000
+        repeat: true
+        running: window.visible && window.castActive && window.castSnapshotUrl.length > 0 && window.topTab === "controls"
+        onTriggered: window.castThumbTick += 1
+    }
+
+    Timer {
         id: resizePalette
         interval: 50
         onTriggered: {
@@ -2394,13 +2410,13 @@ FloatingWindow {
                         anchors.bottomMargin: 8
                         spacing: 12
 
-                        // Artwork thumbnail
+                        // Artwork / Live AirPlay Cast thumbnail
                         Rectangle {
                             Layout.preferredWidth: 50
                             Layout.preferredHeight: 50
                             radius: 6
                             color: window.surfaceRaised
-                            border.color: window.surfaceBorder
+                            border.color: window.castActive ? Qt.alpha("#22c55e", 0.65) : window.surfaceBorder
                             border.width: 1
                             clip: true
 
@@ -2412,12 +2428,23 @@ FloatingWindow {
                                 cache: false
                             }
 
+                            Image {
+                                id: castThumbImg
+                                anchors.fill: parent
+                                visible: window.artworkPath.length === 0 && window.castActive && window.castSnapshotUrl.length > 0
+                                source: visible ? (window.castSnapshotUrl + "?t=" + window.castThumbTick) : ""
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                retainWhileLoading: true
+                                cache: false
+                            }
+
                             PlainText {
                                 anchors.centerIn: parent
-                                visible: window.artworkPath.length === 0
-                                text: window.deviceState === "Playing" ? "󰻏" : "󰔂"
+                                visible: window.artworkPath.length === 0 && (!castThumbImg.visible || castThumbImg.status !== Image.Ready)
+                                text: window.castActive ? "󰄘" : (window.deviceState === "Playing" ? "󰻏" : "󰔂")
                                 font.pixelSize: 22
-                                color: window.deviceState === "Playing" ? window.themeAccent : window.themeMuted
+                                color: window.castActive ? "#22c55e" : (window.deviceState === "Playing" ? window.themeAccent : window.themeMuted)
                             }
                         }
 
@@ -2432,10 +2459,15 @@ FloatingWindow {
 
                                 PlainText {
                                     Layout.fillWidth: true
+                                    elide: Text.ElideRight
                                     text: {
                                         var p = window.playingData || {}
                                         if (p.title && p.title.length > 0) return p.title
                                         if (p.series_name && p.series_name.length > 0) return p.series_name
+                                        if (window.castActive) {
+                                            var cname = window.castSourceName || window.castLabel || "AirPlay Stream"
+                                            return cname
+                                        }
                                         return window.t("nowPlaying.nothing")
                                     }
                                     color: window.themeForeground
@@ -2445,14 +2477,22 @@ FloatingWindow {
 
                                 Rectangle {
                                     radius: 4
-                                    color: Qt.alpha(window.deviceState === "Playing" ? window.themeAccent : window.themeMuted, 0.2)
+                                    color: window.castActive
+                                        ? Qt.alpha("#22c55e", 0.22)
+                                        : Qt.alpha(window.deviceState === "Playing" ? window.themeAccent : window.themeMuted, 0.2)
+                                    border.width: window.castActive ? 1 : 0
+                                    border.color: window.castActive ? Qt.alpha("#22c55e", 0.55) : "transparent"
                                     implicitWidth: stLbl.implicitWidth + 10
                                     implicitHeight: stLbl.implicitHeight + 4
                                     PlainText {
                                         id: stLbl
                                         anchors.centerIn: parent
-                                        text: window.deviceState + (window.playingData && window.playingData.app_name ? (" · " + window.playingData.app_name) : "")
-                                        color: window.deviceState === "Playing" ? window.themeAccent : window.themeMuted
+                                        text: window.castActive
+                                            ? "Casting · AirPlay"
+                                            : (window.deviceState + (window.playingData && window.playingData.app_name ? (" · " + window.playingData.app_name) : ""))
+                                        color: window.castActive
+                                            ? "#22c55e"
+                                            : (window.deviceState === "Playing" ? window.themeAccent : window.themeMuted)
                                         font.pixelSize: 10
                                         font.bold: true
                                     }
@@ -2461,6 +2501,7 @@ FloatingWindow {
 
                             PlainText {
                                 Layout.fillWidth: true
+                                elide: Text.ElideRight
                                 text: {
                                     var p = window.playingData || {}
                                     var parts = []
@@ -2468,10 +2509,24 @@ FloatingWindow {
                                     if (p.album) parts.push(p.album)
                                     if (p.series_name && p.title && p.series_name !== p.title) parts.push(p.series_name)
                                     if (p.season_number && p.episode_number) parts.push("S" + p.season_number + "E" + p.episode_number)
-                                    if (parts.length === 0 && p.media_type && p.media_type !== "Unknown") parts.push(p.media_type)
+                                    if (parts.length > 0) return parts.join(" · ")
+                                    if (window.castActive) {
+                                        var cparts = []
+                                        if (window.castSourceType) cparts.push(window.castSourceType)
+                                        if (window.castAppClass) cparts.push("[" + window.castAppClass + "]")
+                                        if (window.castResolution) cparts.push(window.castResolution)
+                                        cparts.push(window.castFps + " fps")
+                                        cparts.push(window.castIncludeAudio ? "Audio ON" : "Audio OFF")
+                                        if (window.castMonitor) cparts.push(window.castMonitor)
+                                        if (window.castWorkspace) cparts.push("WS " + window.castWorkspace)
+                                        cparts.push("H.264+AAC HLS")
+                                        if (window.castLanIp) cparts.push(window.castLanIp + ":" + window.castPort)
+                                        return cparts.join(" · ")
+                                    }
+                                    if (p.media_type && p.media_type !== "Unknown") parts.push(p.media_type)
                                     return parts.length > 0 ? parts.join(" · ") : (window.connected ? (window.deviceModel || window.deviceAddress) : window.t("status.idle"))
                                 }
-                                color: window.themeMuted
+                                color: window.castActive ? Qt.alpha(window.themeForeground, 0.82) : window.themeMuted
                                 font.pixelSize: 11
                             }
 
