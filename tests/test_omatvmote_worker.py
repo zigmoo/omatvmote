@@ -445,8 +445,24 @@ class TestQmlSafetyAndManifest(unittest.TestCase):
         self.assertIn("ReadmePanel {", win_src)
         self.assertIn("id: keySink", win_src)
         self.assertIn("keySink.forceActiveFocus()", win_src)
+        self.assertIn('objectName: "remoteAirPlayBanner"', win_src)
+        self.assertIn('objectName: "streamAirPlayPairBanner"', win_src)
+        self.assertIn('objectName: "castWindowCard"', win_src)
+        self.assertIn('objectName: "castPortalButton"', win_src)
         self.assertLess(win_src.index("AboutPanel {"), win_src.index("ReadmePanel {"))
         self.assertLess(win_src.index('tab.about'), win_src.index('tab.readme'))
+
+    def test_cast_target_validation_and_source_listing(self) -> None:
+        self.assertEqual(worker_mod.validate_cast_target("portal"), "portal")
+        self.assertEqual(worker_mod.validate_cast_target("DP-11"), "DP-11")
+        self.assertEqual(worker_mod.validate_cast_target("640x360+1280+350"), "640x360+1280+350")
+        for bad in ("", "portal; rm -rf /", "$(id)", "../../etc/passwd", "640x360"):
+            with self.assertRaises(ValueError):
+                worker_mod.validate_cast_target(bad)
+        sources = worker_mod.list_hyprland_cast_sources("10.0.1.67", 8765)
+        self.assertEqual(sources["port"], 8765)
+        self.assertGreaterEqual(len(sources["sources"]), 1)
+        self.assertEqual(sources["sources"][0]["id"], "portal")
 
 
 if __name__ == "__main__":

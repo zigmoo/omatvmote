@@ -54,8 +54,9 @@ Models verified live against `pyatv 0.18.0` on a local LAN (`10.0.1.0/24`):
   - Installed tvOS Apps browser with live filter (`/`), app launcher (`launch_app`), and deep-link URL support.
   - tvOS User Account switcher (`account_list`, `switch_account`).
 - **`AirPlay` Subtab:**
-  - Stream any `http://` or `https://` media URL with optional start timestamp (`play_url`).
-  - Stream local media files (`stream_file`) and close active streams.
+  - **Cast Hyprland Window / Monitor (AirPlay HLS):** Capture any Hyprland window via native `xdg-desktop-portal-hyprland` (**Pick Hyprland Window (Portal)** — tracks moved/covered windows) or quick-pick any monitor / open window from `hyprctl`, encode H.264/AAC via `gpu-screen-recorder` → `ffmpeg` 1s HLS segments served on LAN port `8765`, with optional desktop audio and `24`/`30`/`60` FPS.
+  - Inline **1-click Pair AirPlay** callout (also surfaced on **Remote** once Companion is paired) to unlock MRP-over-AirPlay2 Now Playing, Artwork, Volume, and casting.
+  - Stream any `http://` or `https://` media URL with optional start timestamp (`play_url`), stream local media files (`stream_file`), and close active streams.
 - **`Devices & Pair` Subtab:**
   - Avahi + `pyatv` LAN scanner with category filters (`All`, `Apple TV`, `HomePod`, `Other`), saved/manual host chips, protocol pairing status badges, and an interactive 2-step Pairing Wizard (`Companion`, `AirPlay`, `DMAP`, `MRP`, `RAOP`) sharing credentials with `~/.pyatv.conf`.
 - **`Device Info` Subtab:**
@@ -173,6 +174,11 @@ omarchy-shell moo.omatvmote deviceInfo
 | `playUrl` | `<http(s)-url>` | void | Stream an HTTP/HTTPS video/audio URL via AirPlay |
 | `streamFile` | `<absolute-path>` | void | Stream a local media file via AirPlay |
 | `closeStream` | *(none)* | void | Stop active AirPlay stream |
+| `refresh` | *(none)* | void | Full refresh of connected device (mDNS/Avahi name, telemetry, state, apps/accounts) and LAN list |
+| `castSources` | *(none)* | JSON | List Hyprland windows/monitors, local LAN IP/port, UFW command, and active cast state |
+| `castPortal` | *(none)* | void | Cast a Hyprland window via native portal picker (AirPlay HLS) |
+| `castTarget` | `<portal\|monitor\|WxH+X+Y>` `[label]` | void | Cast a specific Hyprland monitor or window region via AirPlay HLS |
+| `stopCast` | *(none)* | void | Stop active AirPlay HLS cast and clean up temp segments |
 
 ### Agent Recipes
 

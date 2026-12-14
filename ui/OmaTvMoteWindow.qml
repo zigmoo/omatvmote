@@ -142,6 +142,20 @@ FloatingWindow {
     property bool pairingDeviceProvidesPin: true
     property string pairingGeneratedPin: ""
 
+    // AirPlay Hyprland window / monitor cast state
+    property var castSources: []
+    property string castLanIp: ""
+    property int castPort: 8765
+    property string castUfwCommand: "sudo ufw allow from 10.0.1.0/24 to any port 8765 proto tcp"
+    property bool castGsrAvailable: true
+    property bool castFfmpegAvailable: true
+    property bool castActive: false
+    property bool castStarting: false
+    property string castLabel: ""
+    property string castStreamUrl: ""
+    property int castFps: 30
+    property bool castIncludeAudio: false
+
     property int nextReqId: 1
     property var pendingCommands: []
 
@@ -190,7 +204,20 @@ FloatingWindow {
         }
         return false
     }
+    readonly property bool airPlayPaired: {
+        if (!activeDevice || !activeDevice.services) return false
+        var hasAirPlay = false
+        for (var i = 0; i < activeDevice.services.length; i++) {
+            var s = activeDevice.services[i]
+            if (s.protocol === "AirPlay") {
+                hasAirPlay = true
+                if (s.paired || s.pairing !== "Mandatory") return true
+            }
+        }
+        return !hasAirPlay
+    }
     readonly property bool needsCompanionPairing: connected && isModernTvOsDevice && !companionPaired
+    readonly property bool needsAirPlayPairing: connected && isModernTvOsDevice && !airPlayPaired
     readonly property string deviceSpecsSummary: {
         if (!activeDevice) return ""
         var parts = []
@@ -555,9 +582,16 @@ FloatingWindow {
                 if (keyboardFocus === "Focused" && prevFocus !== "Focused" && window.visible) {
                     openLiveType(true)
                 }
+            } else if (msg.event === "cast" && msg.cast) {
+                castActive = !!msg.cast.active
+                castLabel = String(msg.cast.label || "")
+                castStreamUrl = String(msg.cast.stream_url || "")
             } else if (msg.event === "disconnected") {
                 connected = false
                 connecting = false
+                castActive = false
+                castStarting = false
+                castStreamUrl = ""
                 statusMessage = String(msg.reason || window.t("status.disconnected"))
             }
             return
@@ -568,6 +602,7 @@ FloatingWindow {
             if (cmd === "scan") scanning = false
             if (cmd === "connect") connecting = false
             if (cmd === "refresh") refreshing = false
+            if (cmd === "cast_start" || cmd === "cast_stop") castStarting = false
             if (cmd === "about") loadingAbout = false
             if (cmd === "readme") loadingReadme = false
 
@@ -663,6 +698,27 @@ FloatingWindow {
             } else if (cmd === "stream") {
                 if (data.streaming) statusMessage = "Streaming: " + data.streaming
                 else if (data.closed) statusMessage = "AirPlay stream closed"
+            } else if (cmd === "cast_sources") {
+                castSources = data.sources || []
+                if (data.lan_ip) castLanIp = String(data.lan_ip)
+                if (data.port) castPort = Number(data.port)
+                if (data.ufw_command) castUfwCommand = String(data.ufw_command)
+                castGsrAvailable = !!data.gsr_available
+                castFfmpegAvailable = !!data.ffmpeg_available
+                if (data.cast) {
+                    castActive = !!data.cast.active
+                    castLabel = String(data.cast.label || "")
+                    castStreamUrl = String(data.cast.stream_url || "")
+                }
+            } else if (cmd === "cast_start" || cmd === "cast_stop" || cmd === "cast_status") {
+                var cs = data.cast || {}
+                castActive = !!cs.active
+                castLabel = String(cs.label || "")
+                castStreamUrl = String(cs.stream_url || "")
+                if (cmd === "cast_start" && castActive)
+                    statusMessage = "Casting to " + (deviceName || "Apple TV") + ": " + castLabel
+                else if (cmd === "cast_stop")
+                    statusMessage = "Stopped AirPlay window cast"
             } else if (cmd === "pair_begin") {
                 pairingActive = true
                 pairingDeviceName = String(data.name || data.address || "Apple TV")
@@ -908,8 +964,42 @@ FloatingWindow {
     }
 
     function closeStream() {
+        if (castActive) {
+            stopCast()
+            return
+        }
         if (!connected) return
         sendWorkerCommand({ cmd: "stream", op: "close" })
+    }
+
+    function loadCastSources() {
+        sendWorkerCommand({ cmd: "cast_sources", port: castPort })
+    }
+
+    function startCast(target, label) {
+        refocusSurface()
+        if (!connected) {
+            errorMessage = "Connect to an Apple TV first"
+            return
+        }
+        castStarting = true
+        statusMessage = target === "portal"
+            ? "Choose a Hyprland window in the portal picker…"
+            : ("Starting AirPlay cast (" + (label || target) + ")…")
+        sendWorkerCommand({
+            cmd: "cast_start",
+            target: String(target || "portal"),
+            label: String(label || target || "Hyprland Window"),
+            fps: castFps,
+            audio: castIncludeAudio,
+            port: castPort
+        })
+    }
+
+    function stopCast() {
+        refocusSurface()
+        castStarting = false
+        sendWorkerCommand({ cmd: "cast_stop" })
     }
 
     function startPairing(address, protocol) {
@@ -1005,6 +1095,7 @@ FloatingWindow {
         } else if (name === "remote" || name === "apps" || name === "stream" || name === "devices" || name === "info") {
             topTab = "controls"
             currentSection = name
+            if (name === "stream") loadCastSources()
         }
         openPalette()
     }
@@ -1035,6 +1126,8 @@ FloatingWindow {
         currentSection = name
         if (name === "devices" && discoveredDevices.length === 0)
             scanDevices()
+        if (name === "stream")
+            loadCastSources()
         refocusSurface()
     }
 
@@ -2374,6 +2467,98 @@ FloatingWindow {
                                 }
                             }
 
+                            // Compact AirPlay Pairing Callout (shown once Companion is paired but AirPlay isn't yet)
+                            Rectangle {
+                                id: remoteAirPlayBanner
+                                objectName: "remoteAirPlayBanner"
+                                Layout.fillWidth: true
+                                visible: window.needsAirPlayPairing && !window.needsCompanionPairing
+                                implicitHeight: remoteApCol.implicitHeight + 14
+                                radius: 10
+                                color: Qt.alpha(window.themeAccent, 0.10)
+                                border.color: Qt.alpha(window.themeAccent, 0.45)
+
+                                ColumnLayout {
+                                    id: remoteApCol
+                                    anchors.fill: parent
+                                    anchors.margins: 7
+                                    spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        PlainText {
+                                            text: "󰄘"
+                                            color: window.themeAccent
+                                            font.pixelSize: 14
+                                        }
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.WordWrap
+                                            color: window.themeForeground
+                                            font.pixelSize: 11
+                                            text: "Pair AirPlay on " + (window.deviceName || "this Apple TV")
+                                                + " to unlock Now Playing, Artwork, Volume slider & Hyprland Window Casting."
+                                        }
+                                        RemoteButton {
+                                            visible: !window.pairingActive
+                                            iconText: "󰌷"
+                                            labelText: "Pair AirPlay"
+                                            emphasized: true
+                                            implicitHeight: 26; iconSize: 12; labelSize: 10
+                                            fillColor: window.themeAccent; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                            onTriggered: window.startPairing(window.deviceAddress, "AirPlay")
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: window.pairingActive && window.pairingProtocol === "AirPlay"
+                                        spacing: 6
+
+                                        PlainText {
+                                            text: window.pairingDeviceProvidesPin
+                                                ? "Enter 4-digit AirPlay PIN on TV:"
+                                                : ("Enter PIN " + window.pairingGeneratedPin + " on TV:")
+                                            color: window.themeAccent
+                                            font.pixelSize: 11; font.bold: true
+                                        }
+                                        TextField {
+                                            id: remoteApPinInput
+                                            Layout.preferredWidth: 130
+                                            visible: window.pairingDeviceProvidesPin
+                                            placeholderText: "4-digit PIN"
+                                            color: window.themeForeground
+                                            placeholderTextColor: window.themeMuted
+                                            font.pixelSize: 12
+                                            background: Rectangle {
+                                                radius: 6; color: window.surfaceRaised
+                                                border.color: remoteApPinInput.activeFocus ? window.themeAccent : window.surfaceBorder
+                                            }
+                                            Keys.onEscapePressed: function(event) { window.refocusSurface(); event.accepted = true }
+                                            onAccepted: { window.finishPairing(text); text = ""; window.refocusSurface() }
+                                        }
+                                        RemoteButton {
+                                            iconText: "󰄬"; labelText: "Finish Pairing"
+                                            emphasized: true
+                                            implicitHeight: 26; iconSize: 12; labelSize: 10
+                                            fillColor: window.themeAccent; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                            onTriggered: { window.finishPairing(remoteApPinInput.text); remoteApPinInput.text = ""; window.refocusSurface() }
+                                        }
+                                        RemoteButton {
+                                            labelText: "Cancel"
+                                            implicitHeight: 26; labelSize: 10
+                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                            accentColor: window.themeUrgent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: { remoteApPinInput.text = ""; window.cancelPairing(); window.refocusSurface() }
+                                        }
+                                    }
+                                }
+                            }
+
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 14
@@ -3574,6 +3759,308 @@ FloatingWindow {
                                 color: Qt.alpha(window.themeForeground, 0.62)
                                 font.pixelSize: 10
                                 wrapMode: Text.WordWrap
+                            }
+
+                            // Inline AirPlay Pairing Banner on AirPlay tab when AirPlay is mandatory & unpaired
+                            Rectangle {
+                                id: streamAirPlayPairBanner
+                                objectName: "streamAirPlayPairBanner"
+                                Layout.fillWidth: true
+                                visible: window.needsAirPlayPairing
+                                implicitHeight: streamApCol.implicitHeight + 16
+                                radius: 10
+                                color: Qt.alpha(window.themeWarning, 0.14)
+                                border.color: Qt.alpha(window.themeWarning, 0.55)
+
+                                ColumnLayout {
+                                    id: streamApCol
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        PlainText { text: "󰌷"; color: window.themeWarning; font.pixelSize: 15 }
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.WordWrap
+                                            color: window.themeForeground
+                                            font.pixelSize: 11
+                                            text: "AirPlay pairing is mandatory on " + (window.deviceName || "this Apple TV")
+                                                + " before casting Hyprland windows, URLs, or local files (also unlocks Now Playing, Artwork & Volume)."
+                                        }
+                                        RemoteButton {
+                                            visible: !window.pairingActive
+                                            iconText: "󰌷"; labelText: "Pair AirPlay Now"
+                                            emphasized: true
+                                            implicitHeight: 28; iconSize: 12; labelSize: 11
+                                            fillColor: window.themeWarning; hoverColor: window.surfaceHover
+                                            accentColor: window.themeWarning; textColor: window.themeForeground; borderColor: window.themeWarning
+                                            onTriggered: window.startPairing(window.deviceAddress, "AirPlay")
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: window.pairingActive
+                                        spacing: 6
+                                        PlainText {
+                                            text: window.pairingDeviceProvidesPin
+                                                ? "Enter 4-digit PIN on TV:"
+                                                : ("Enter PIN " + window.pairingGeneratedPin + " on TV:")
+                                            color: window.themeAccent; font.pixelSize: 11; font.bold: true
+                                        }
+                                        TextField {
+                                            id: streamApPinInput
+                                            Layout.preferredWidth: 130
+                                            visible: window.pairingDeviceProvidesPin
+                                            placeholderText: "4-digit PIN"
+                                            color: window.themeForeground
+                                            placeholderTextColor: window.themeMuted
+                                            font.pixelSize: 12
+                                            background: Rectangle {
+                                                radius: 6; color: window.surfaceRaised
+                                                border.color: streamApPinInput.activeFocus ? window.themeAccent : window.surfaceBorder
+                                            }
+                                            Keys.onEscapePressed: function(event) { window.refocusSurface(); event.accepted = true }
+                                            onAccepted: { window.finishPairing(text); text = ""; window.refocusSurface() }
+                                        }
+                                        RemoteButton {
+                                            iconText: "󰄬"; labelText: "Finish Pairing"
+                                            emphasized: true
+                                            implicitHeight: 28; iconSize: 12; labelSize: 11
+                                            fillColor: window.themeAccent; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                            onTriggered: { window.finishPairing(streamApPinInput.text); streamApPinInput.text = ""; window.refocusSurface() }
+                                        }
+                                        RemoteButton {
+                                            labelText: "Cancel"
+                                            implicitHeight: 28; labelSize: 11
+                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                            accentColor: window.themeUrgent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: { streamApPinInput.text = ""; window.cancelPairing(); window.refocusSurface() }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Cast Hyprland Window / Monitor via AirPlay HLS
+                            Rectangle {
+                                id: castWindowCard
+                                objectName: "castWindowCard"
+                                Layout.fillWidth: true
+                                implicitHeight: castCol.implicitHeight + 20
+                                radius: 10
+                                color: window.surfaceBase
+                                border.color: window.castActive ? window.themeAccent : window.surfaceBorder
+                                border.width: window.castActive ? 1.5 : 1
+
+                                ColumnLayout {
+                                    id: castCol
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        PlainText {
+                                            text: "󰍹  Cast Hyprland Window / Monitor (AirPlay HLS)"
+                                            color: window.themeForeground
+                                            font.pixelSize: 13; font.bold: true
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Rectangle {
+                                            implicitWidth: castStatusLbl.implicitWidth + 12
+                                            implicitHeight: 20; radius: 6
+                                            color: window.castActive ? Qt.alpha("#22c55e", 0.20) : window.surfaceRaised
+                                            border.color: window.castActive ? "#22c55e" : window.surfaceBorder
+                                            PlainText {
+                                                id: castStatusLbl
+                                                anchors.centerIn: parent
+                                                text: window.castActive
+                                                    ? "● LIVE"
+                                                    : (window.castStarting ? "Starting…" : ((window.castLanIp || "LAN") + ":" + window.castPort))
+                                                color: window.castActive ? "#22c55e" : window.themeMuted
+                                                font.pixelSize: 10; font.bold: true
+                                            }
+                                        }
+                                    }
+
+                                    // Primary Portal Window Picker + Stop Cast row
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        RemoteButton {
+                                            objectName: "castPortalButton"
+                                            Layout.fillWidth: true
+                                            iconText: "󰍹"
+                                            labelText: window.castStarting ? "Waiting for window…" : "Pick Hyprland Window (Portal)"
+                                            emphasized: !window.castActive
+                                            featureSupported: window.connected && window.castGsrAvailable && window.castFfmpegAvailable
+                                            implicitHeight: 34; iconSize: 14; labelSize: 11
+                                            fillColor: window.castActive ? window.surfaceRaised : window.themeAccent
+                                            hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.themeAccent
+                                            onTriggered: window.startCast("portal", "Hyprland Window (Portal)")
+                                        }
+
+                                        RemoteButton {
+                                            objectName: "stopCastButton"
+                                            visible: window.castActive || window.castStarting
+                                            iconText: "󰓛"; labelText: "Stop Cast"
+                                            emphasized: true
+                                            implicitHeight: 34; iconSize: 14; labelSize: 11
+                                            fillColor: window.themeUrgent; hoverColor: window.surfaceHover
+                                            accentColor: window.themeUrgent; textColor: window.themeForeground; borderColor: window.themeUrgent
+                                            onTriggered: window.stopCast()
+                                        }
+                                    }
+
+                                    // Quick-Pick Hyprland Window / Monitor Dropdown + Cast Selected
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        ComboBox {
+                                            id: castSourceCombo
+                                            objectName: "castSourceCombo"
+                                            focusPolicy: Qt.NoFocus
+                                            Layout.fillWidth: true
+                                            implicitHeight: 30
+                                            model: window.castSources
+                                            textRole: "label"
+                                            displayText: (currentIndex >= 0 && currentIndex < window.castSources.length)
+                                                ? String(window.castSources[currentIndex].label || "")
+                                                : "Click Refresh to list Hyprland windows & monitors…"
+                                            Connections {
+                                                target: castSourceCombo.popup
+                                                function onOpened() { window.loadCastSources() }
+                                                function onClosed() { Qt.callLater(window.refocusSurface) }
+                                            }
+                                            contentItem: PlainText {
+                                                leftPadding: 8; rightPadding: 22
+                                                verticalAlignment: Text.AlignVCenter
+                                                text: castSourceCombo.displayText
+                                                color: window.themeForeground
+                                                font.pixelSize: 11
+                                                elide: Text.ElideRight
+                                            }
+                                            indicator: PlainText {
+                                                anchors.right: parent.right; anchors.rightMargin: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: "▾"; color: window.themeAccent; font.pixelSize: 11
+                                            }
+                                            background: Rectangle {
+                                                radius: 6
+                                                color: castSourceCombo.hovered ? window.surfaceHover : window.surfaceRaised
+                                                border.color: castSourceCombo.popup.visible ? window.themeAccent : window.surfaceBorder
+                                            }
+                                        }
+
+                                        RemoteButton {
+                                            iconText: "󰑐"
+                                            implicitWidth: 32; implicitHeight: 30; iconSize: 13
+                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: { window.loadCastSources(); window.refocusSurface() }
+                                        }
+
+                                        RemoteButton {
+                                            iconText: "󰄘"; labelText: "Cast Selected"
+                                            featureSupported: window.connected && window.castSources.length > 0 && window.castGsrAvailable && window.castFfmpegAvailable
+                                            implicitHeight: 30; iconSize: 13; labelSize: 11
+                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: {
+                                                var idx = castSourceCombo.currentIndex
+                                                if (idx < 0 || idx >= window.castSources.length) idx = 0
+                                                var src = window.castSources[idx]
+                                                if (src) window.startCast(src.target, src.label)
+                                            }
+                                        }
+                                    }
+
+                                    // Stream options: Audio + FPS
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        RemoteButton {
+                                            iconText: window.castIncludeAudio ? "󰕾" : "󰸈"
+                                            labelText: window.castIncludeAudio ? "Desktop Audio: ON" : "Desktop Audio: OFF"
+                                            active: window.castIncludeAudio
+                                            implicitHeight: 26; iconSize: 12; labelSize: 10
+                                            fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                            onTriggered: { window.castIncludeAudio = !window.castIncludeAudio; window.refocusSurface() }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        PlainText { text: "FPS:"; color: window.themeMuted; font.pixelSize: 10 }
+                                        Repeater {
+                                            model: [24, 30, 60]
+                                            RemoteButton {
+                                                required property int modelData
+                                                labelText: modelData + ""
+                                                active: window.castFps === modelData
+                                                implicitWidth: 34; implicitHeight: 24; labelSize: 10
+                                                fillColor: window.surfaceRaised; hoverColor: window.surfaceHover
+                                                accentColor: window.themeAccent; textColor: window.themeForeground; borderColor: window.surfaceBorder
+                                                onTriggered: { window.castFps = modelData; window.refocusSurface() }
+                                            }
+                                        }
+                                    }
+
+                                    // Active cast URL bar
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        visible: window.castActive && window.castStreamUrl.length > 0
+                                        spacing: 6
+
+                                        CopyButton {
+                                            textToCopy: window.castStreamUrl
+                                            tooltipText: "Copy local HLS stream URL"
+                                            iconSize: 12
+                                            fillColor: "transparent"; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeAccent
+                                            onCopiedDone: window.refocusSurface()
+                                        }
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            text: "Streaming " + window.castLabel + " → " + window.castStreamUrl
+                                            color: window.themeAccent
+                                            font.pixelSize: 10
+                                            elide: Text.ElideMiddle
+                                        }
+                                    }
+
+                                    // Compact UFW / latency helper
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        CopyButton {
+                                            objectName: "copyCastUfwButton"
+                                            textToCopy: window.castUfwCommand
+                                            tooltipText: "Copy one-time UFW LAN firewall rule"
+                                            iconSize: 12
+                                            fillColor: "transparent"; hoverColor: window.surfaceHover
+                                            accentColor: window.themeAccent; textColor: window.themeMuted
+                                            onCopiedDone: window.refocusSurface()
+                                        }
+                                        PlainText {
+                                            Layout.fillWidth: true
+                                            text: "HLS (~3–6s buffer). If UFW blocks TV playback, run once: " + window.castUfwCommand
+                                            color: window.themeMuted
+                                            font.pixelSize: 10
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
                             }
 
                             Rectangle {

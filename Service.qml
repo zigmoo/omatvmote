@@ -61,6 +61,19 @@ Scope {
         function playUrl(url: string): void { panel.streamUrl(url, 0) }
         function streamFile(path: string): void { panel.streamLocalFile(path) }
         function closeStream(): void { panel.closeStream() }
+        function castPortal(): void { panel.startCast("portal", "Hyprland Window (Portal)") }
+        function castTarget(target: string, label: string): void { panel.startCast(target, label || target) }
+        function stopCast(): void { panel.stopCast() }
+        function castSources(): string {
+            return JSON.stringify({
+                lanIp: panel.castLanIp,
+                port: panel.castPort,
+                ufwCommand: panel.castUfwCommand,
+                active: panel.castActive,
+                streamUrl: panel.castStreamUrl,
+                sources: panel.castSources
+            })
+        }
 
         function help(): string {
             return JSON.stringify({
@@ -89,7 +102,11 @@ Scope {
                     { name: "launchApp", args: ["<bundle-id-or-url>"], returns: "void", summary: "Launch a tvOS app (e.g. com.google.ios.youtube) or deep-link URL" },
                     { name: "playUrl", args: ["<http(s)-url>"], returns: "void", summary: "Stream an HTTP/HTTPS media URL via AirPlay" },
                     { name: "streamFile", args: ["<local-path>"], returns: "void", summary: "Stream a local audio/video file via AirPlay" },
-                    { name: "closeStream", args: [], returns: "void", summary: "Close the active AirPlay stream" }
+                    { name: "closeStream", args: [], returns: "void", summary: "Close the active AirPlay stream" },
+                    { name: "castSources", args: [], returns: "json", summary: "List Hyprland windows/monitors and local HLS cast state" },
+                    { name: "castPortal", args: [], returns: "void", summary: "Cast a Hyprland window via native portal picker (AirPlay HLS)" },
+                    { name: "castTarget", args: ["<portal|monitor|WxH+X+Y>", "[label]"], returns: "void", summary: "Cast a specific Hyprland monitor or window region via AirPlay HLS" },
+                    { name: "stopCast", args: [], returns: "void", summary: "Stop active Hyprland AirPlay HLS cast and clean up segments" }
                 ],
                 headlessFallback: "$HOME/dil/plugins/omatvmote/bin/omatvmote_python.sh --once '{\"cmd\":\"scan\"}'"
             })
@@ -135,6 +152,9 @@ Scope {
                 connected: panel.connected,
                 remoteProfile: panel.remoteProfile,
                 companionPaired: panel.companionPaired,
+                airPlayPaired: panel.airPlayPaired,
+                castActive: panel.castActive,
+                castStreamUrl: panel.castStreamUrl,
                 device: panel.activeDevice,
                 features: panel.featuresMap
             })
@@ -156,6 +176,9 @@ Scope {
                 deviceSpecs: panel.deviceSpecsSummary,
                 remoteProfile: panel.remoteProfile,
                 companionPaired: panel.companionPaired,
+                airPlayPaired: panel.airPlayPaired,
+                castActive: panel.castActive,
+                castStreamUrl: panel.castStreamUrl,
                 onlineAppleTvs: panel.onlineAppleTvs.map(function(d) {
                     return { name: d.name, address: d.address, generation: d.short_gen, os: d.specs ? d.specs.os_label : "" }
                 }),

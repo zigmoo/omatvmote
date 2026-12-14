@@ -24,6 +24,7 @@ import platform
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import traceback
@@ -74,6 +75,415 @@ def _patch_srptools_compat() -> None:
 _patch_srptools_compat()
 
 MAX_TEXT_LEN = 2048
+DEFAULT_CAST_PORT = 8765
+
+
+def validate_cast_target(target: str) -> str:
+    """Validate a gpu-screen-recorder -w target: 'portal', monitor name, or WxH+X+Y region."""
+    cleaned = sanitize_text(target, 96).strip()
+    if cleaned == "portal":
+        return cleaned
+    if re.match(r"^\d{2,5}x\d{2,5}\+-?\d{1,5}\+-?\d{1,5}$", cleaned):
+        return cleaned
+    if re.match(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$", cleaned):
+        return cleaned
+    raise ValueError(f"Invalid cast target: {cleaned!r}")
+
+
+def detect_local_lan_ip(target_ip: str = "10.0.1.1") -> str:
+    """Determine the local LAN IPv4 address used to reach the Apple TV."""
+    probe_host = validate_host(target_ip) or "10.0.1.1"
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((probe_host, 7000))
+        ip = sock.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return "127.0.0.1"
+
+
+def resolve_hls_dir() -> Path:
+    """Use DIL_TEMP_ROOT or XDG cache for temporary AirPlay HLS segments (never /tmp)."""
+    dil_temp = os.environ.get("DIL_TEMP_ROOT", "").strip()
+    if dil_temp:
+        base = Path(dil_temp) / "omatvmote" / "hls"
+    else:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+        base = (Path(xdg_cache) if xdg_cache else Path.home() / ".cache") / "omatvmote" / "hls"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _even_dim(val: int) -> int:
+    return max(64, int(val) & ~1)
+
+
+def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_PORT) -> Dict[str, Any]:
+    """Enumerate Portal, Hyprland monitors, and open Hyprland windows for AirPlay casting."""
+    gsr_bin = shutil.which("gpu-screen-recorder") or ""
+    ffmpeg_bin = shutil.which("ffmpeg") or ""
+    hyprctl_bin = shutil.which("hyprctl") or ""
+    lan_ip = detect_local_lan_ip(target_ip or "10.0.1.1")
+    sources: List[Dict[str, Any]] = [
+        {
+            "id": "portal",
+            "kind": "portal",
+            "target": "portal",
+            "label": "Pick Hyprland Window (Portal — follows window)",
+            "detail": "Opens Hyprland's native window picker; tracks the window even if moved or covered.",
+        }
+    ]
+
+    if hyprctl_bin:
+        try:
+            mon_out = subprocess.check_output(
+                [hyprctl_bin, "monitors", "-j"], timeout=2, stderr=subprocess.DEVNULL
+            ).decode("utf-8", errors="replace")
+            monitors = json.loads(mon_out)
+            if isinstance(monitors, list):
+                for m in monitors:
+                    if not isinstance(m, dict):
+                        continue
+                    name = sanitize_text(m.get("name") or "", 32).strip()
+                    if not name or not re.match(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$", name):
+                        continue
+                    w = int(m.get("width") or 0)
+                    h = int(m.get("height") or 0)
+                    scale = float(m.get("scale") or 1.0) or 1.0
+                    lw = int(round(w / scale))
+                    lh = int(round(h / scale))
+                    sources.append({
+                        "id": f"monitor:{name}",
+                        "kind": "monitor",
+                        "target": name,
+                        "label": f"Monitor: {name} ({lw}×{lh})",
+                        "detail": f"Full display capture ({w}×{h} @ {scale:.2g}x)",
+                    })
+        except Exception:
+            pass
+
+        try:
+            cli_out = subprocess.check_output(
+                [hyprctl_bin, "clients", "-j"], timeout=2, stderr=subprocess.DEVNULL
+            ).decode("utf-8", errors="replace")
+            clients = json.loads(cli_out)
+            if isinstance(clients, list):
+                for c in clients:
+                    if not isinstance(c, dict) or not c.get("mapped", True) or c.get("hidden", False):
+                        continue
+                    title = sanitize_text(c.get("title") or "", 80).strip()
+                    cls = sanitize_text(c.get("class") or "", 48).strip()
+                    if title == "OmaTVMote" or cls.lower() == "omatvmote":
+                        continue
+                    at = c.get("at") or []
+                    size = c.get("size") or []
+                    if len(at) != 2 or len(size) != 2:
+                        continue
+                    x, y = int(at[0]), int(at[1])
+                    w, h = _even_dim(int(size[0])), _even_dim(int(size[1]))
+                    if w < 120 or h < 120:
+                        continue
+                    ws = c.get("workspace") or {}
+                    ws_name = sanitize_text(ws.get("name") if isinstance(ws, dict) else "", 24)
+                    addr = sanitize_text(c.get("address") or "", 32)
+                    region = f"{w}x{h}+{x}+{y}"
+                    short_title = title if len(title) <= 44 else (title[:41] + "...")
+                    prefix = f"[{ws_name}] " if ws_name else ""
+                    label = f"{prefix}{cls or 'Window'}: {short_title or region} ({w}×{h})"
+                    sources.append({
+                        "id": f"window:{addr or region}",
+                        "kind": "window",
+                        "target": region,
+                        "title": title,
+                        "app_class": cls,
+                        "workspace": ws_name,
+                        "label": label,
+                        "detail": f"Region {region} (workspace {ws_name or '?'})",
+                    })
+        except Exception:
+            pass
+
+    subnet = ".".join(lan_ip.split(".")[:3]) + ".0/24" if lan_ip.count(".") == 3 else "10.0.1.0/24"
+    return {
+        "sources": sources,
+        "lan_ip": lan_ip,
+        "port": int(port),
+        "ufw_command": f"sudo ufw allow from {subnet} to any port {int(port)} proto tcp",
+        "gsr_available": bool(gsr_bin),
+        "ffmpeg_available": bool(ffmpeg_bin),
+        "aiohttp_available": aiohttp is not None,
+    }
+
+
+class AirPlayCastManager:
+    """Captures a Hyprland window/monitor via gpu-screen-recorder -> ffmpeg HLS and serves it over HTTP."""
+
+    def __init__(self) -> None:
+        self.active: bool = False
+        self.target: str = ""
+        self.label: str = ""
+        self.fps: int = 30
+        self.audio: bool = False
+        self.port: int = DEFAULT_CAST_PORT
+        self.stream_url: str = ""
+        self.hls_dir: Path = resolve_hls_dir()
+        self._gsr_proc: Any = None
+        self._ffmpeg_proc: Any = None
+        self._runner: Any = None
+        self._site: Any = None
+        self._gsr_err_lines: List[str] = []
+        self._stderr_task: Optional[asyncio.Task[Any]] = None
+
+    def state(self) -> Dict[str, Any]:
+        alive = bool(
+            self.active
+            and self._gsr_proc is not None
+            and self._gsr_proc.returncode is None
+            and self._ffmpeg_proc is not None
+            and self._ffmpeg_proc.returncode is None
+        )
+        if self.active and not alive:
+            self.active = False
+        return {
+            "active": alive,
+            "target": self.target if alive else "",
+            "label": self.label if alive else "",
+            "fps": self.fps,
+            "audio": self.audio,
+            "port": self.port,
+            "stream_url": self.stream_url if alive else "",
+        }
+
+    def _clean_hls_dir(self) -> None:
+        self.hls_dir.mkdir(parents=True, exist_ok=True)
+        for p in self.hls_dir.iterdir():
+            try:
+                if p.is_file():
+                    p.unlink()
+            except Exception:
+                pass
+
+    async def _start_http_server(self, port: int) -> int:
+        if aiohttp is None:
+            raise RuntimeError("aiohttp is required to serve the local AirPlay HLS stream")
+        from aiohttp import web
+
+        hls_dir = self.hls_dir
+
+        async def handle_hls(request: Any) -> Any:
+            fname = Path(request.match_info.get("name", "")).name
+            if not re.match(r"^[A-Za-z0-9._-]{1,64}\.(m3u8|ts)$", fname):
+                return web.Response(status=404, text="Not found")
+            fpath = hls_dir / fname
+            if not fpath.is_file():
+                return web.Response(status=404, text="Not ready")
+            ctype = "application/vnd.apple.mpegurl" if fname.endswith(".m3u8") else "video/MP2T"
+            return web.FileResponse(
+                path=fpath,
+                headers={
+                    "Content-Type": ctype,
+                    "Cache-Control": "no-cache, no-store, must-revalidate",
+                    "Access-Control-Allow-Origin": "*",
+                },
+            )
+
+        app = web.Application()
+        app.router.add_get("/{name}", handle_hls)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, host="0.0.0.0", port=port, reuse_address=True)
+        await site.start()
+        self._runner = runner
+        self._site = site
+        return port
+
+    async def _drain_stderr(self, stream: Any) -> None:
+        try:
+            while stream is not None:
+                raw = await stream.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self._gsr_err_lines.append(line)
+                    if len(self._gsr_err_lines) > 20:
+                        self._gsr_err_lines = self._gsr_err_lines[-20:]
+        except Exception:
+            pass
+
+    async def start(
+        self,
+        *,
+        target: str,
+        label: str,
+        atv_address: str,
+        fps: int = 30,
+        audio: bool = False,
+        port: int = DEFAULT_CAST_PORT,
+    ) -> Dict[str, Any]:
+        gsr_bin = shutil.which("gpu-screen-recorder")
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not gsr_bin:
+            raise RuntimeError("gpu-screen-recorder is not installed")
+        if not ffmpeg_bin:
+            raise RuntimeError("ffmpeg is not installed")
+
+        valid_target = validate_cast_target(target)
+        fps = 24 if fps <= 24 else (60 if fps >= 60 else 30)
+        port = max(1024, min(65535, int(port or DEFAULT_CAST_PORT)))
+
+        await self.stop()
+        self._clean_hls_dir()
+        self._gsr_err_lines = []
+
+        lan_ip = detect_local_lan_ip(atv_address)
+        if lan_ip.startswith("127."):
+            raise RuntimeError(f"Could not determine a LAN IP reachable from {atv_address}")
+
+        await self._start_http_server(port)
+
+        r_fd, w_fd = os.pipe()
+        gsr_cmd = [
+            gsr_bin,
+            "-w",
+            valid_target,
+            "-f",
+            str(fps),
+            "-k",
+            "h264",
+            "-keyint",
+            "1",
+            "-c",
+            "mpegts",
+            "-cursor",
+            "yes",
+        ]
+        if audio:
+            gsr_cmd.extend(["-a", "default_output", "-ac", "aac"])
+        gsr_cmd.extend(["-o", "/dev/stdout"])
+
+        playlist_path = self.hls_dir / "stream.m3u8"
+        ffmpeg_cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "mpegts",
+            "-i",
+            "pipe:0",
+            "-c",
+            "copy",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_list_size",
+            "5",
+            "-hls_flags",
+            "delete_segments+independent_segments+omit_endlist+temp_file",
+            str(playlist_path),
+        ]
+
+        try:
+            self._gsr_proc = await asyncio.create_subprocess_exec(
+                *gsr_cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=w_fd,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            self._ffmpeg_proc = await asyncio.create_subprocess_exec(
+                *ffmpeg_cmd,
+                stdin=r_fd,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        finally:
+            try:
+                os.close(r_fd)
+            except OSError:
+                pass
+            try:
+                os.close(w_fd)
+            except OSError:
+                pass
+
+        self._stderr_task = asyncio.create_task(self._drain_stderr(self._gsr_proc.stderr))
+
+        # Wait until HLS playlist has at least one .ts segment (longer timeout for interactive Portal picker)
+        wait_sec = 25.0 if valid_target == "portal" else 8.0
+        deadline = asyncio.get_running_loop().time() + wait_sec
+        ready = False
+        while asyncio.get_running_loop().time() < deadline:
+            if self._gsr_proc.returncode is not None:
+                err_tail = " | ".join(self._gsr_err_lines[-3:]) or f"exit code {self._gsr_proc.returncode}"
+                await self.stop()
+                raise RuntimeError(f"Capture ended before streaming started: {err_tail}")
+            if self._ffmpeg_proc.returncode is not None:
+                await self.stop()
+                raise RuntimeError(f"HLS encoder exited early (code {self._ffmpeg_proc.returncode})")
+            if playlist_path.is_file():
+                try:
+                    txt = playlist_path.read_text(encoding="utf-8", errors="ignore")
+                    if ".ts" in txt:
+                        ready = True
+                        break
+                except Exception:
+                    pass
+            await asyncio.sleep(0.25)
+
+        if not ready:
+            err_tail = " | ".join(self._gsr_err_lines[-3:]) or "timed out waiting for HLS segments"
+            await self.stop()
+            raise RuntimeError(f"AirPlay cast did not start: {err_tail}")
+
+        self.active = True
+        self.target = valid_target
+        self.label = sanitize_text(label or valid_target, 96)
+        self.fps = fps
+        self.audio = bool(audio)
+        self.port = port
+        self.stream_url = f"http://{lan_ip}:{port}/stream.m3u8"
+        return self.state()
+
+    async def stop(self) -> Dict[str, Any]:
+        self.active = False
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            self._stderr_task = None
+        for proc in (self._gsr_proc, self._ffmpeg_proc):
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        for proc in (self._gsr_proc, self._ffmpeg_proc):
+            if proc is not None and proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        self._gsr_proc = None
+        self._ffmpeg_proc = None
+        if self._runner is not None:
+            try:
+                await self._runner.cleanup()
+            except Exception:
+                pass
+            self._runner = None
+            self._site = None
+        self._clean_hls_dir()
+        self.target = ""
+        self.label = ""
+        self.stream_url = ""
+        return self.state()
 MAX_URL_LEN = 2048
 MAX_HOSTS = 32
 HOST_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,253}$")
@@ -1102,6 +1512,7 @@ class OmaTvMoteWorker:
         self.pairing_meta: Dict[str, Any] = {}
         self.last_artwork_id: Optional[str] = None
         self.artwork_dir: Path = resolve_artwork_dir()
+        self.caster: AirPlayCastManager = AirPlayCastManager()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def emit(self, payload: Dict[str, Any]) -> None:
@@ -1280,6 +1691,11 @@ class OmaTvMoteWorker:
         return cfg
 
     async def _close_active(self) -> None:
+        if self.caster.active:
+            try:
+                await self.caster.stop()
+            except Exception:
+                pass
         if self.atv is not None:
             try:
                 if getattr(self.atv, "push_updater", None):
@@ -1880,6 +2296,54 @@ class OmaTvMoteWorker:
             await self._close_active()
         return {"removed": removed, "address": addr, "name": name}
 
+    async def cmd_cast_sources(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        addr = str(getattr(self.active_config, "address", "") or "") if self.active_config else ""
+        port = int(req.get("port") or DEFAULT_CAST_PORT)
+        data = list_hyprland_cast_sources(target_ip=addr, port=port)
+        data["cast"] = self.caster.state()
+        return data
+
+    async def cmd_cast_status(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        return {"cast": self.caster.state()}
+
+    async def cmd_cast_start(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        atv = self._require_connected()
+        addr = str(getattr(self.active_config, "address", "") or "") if self.active_config else ""
+        target = str(req.get("target") or "portal")
+        label = str(req.get("label") or target)
+        fps = int(req.get("fps") or 30)
+        audio = bool(req.get("audio", False))
+        port = int(req.get("port") or DEFAULT_CAST_PORT)
+
+        cast_state = await self.caster.start(
+            target=target,
+            label=label,
+            atv_address=addr or "10.0.1.1",
+            fps=fps,
+            audio=audio,
+            port=port,
+        )
+        try:
+            await atv.stream.play_url(cast_state["stream_url"], position=0)
+        except Exception as exc:
+            await self.caster.stop()
+            raise RuntimeError(
+                f"Apple TV rejected AirPlay stream URL ({exc}). "
+                f"Make sure AirPlay is paired and TCP port {port} is open from your LAN."
+            ) from exc
+        self.emit({"type": "event", "event": "cast", "cast": cast_state})
+        return {"cast": cast_state}
+
+    async def cmd_cast_stop(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        cast_state = await self.caster.stop()
+        if self.atv is not None:
+            try:
+                await self.atv.stream.close()
+            except Exception:
+                pass
+        self.emit({"type": "event", "event": "cast", "cast": cast_state})
+        return {"cast": cast_state}
+
     async def dispatch(self, req: Dict[str, Any]) -> Dict[str, Any]:
         req_id = req.get("id")
         cmd = sanitize_text(req.get("cmd") or "", 64).strip().lower()
@@ -1899,6 +2363,10 @@ class OmaTvMoteWorker:
             "apps": self.cmd_apps,
             "accounts": self.cmd_accounts,
             "stream": self.cmd_stream,
+            "cast_sources": self.cmd_cast_sources,
+            "cast_start": self.cmd_cast_start,
+            "cast_stop": self.cmd_cast_stop,
+            "cast_status": self.cmd_cast_status,
             "pair_begin": self.cmd_pair_begin,
             "pair_finish": self.cmd_pair_finish,
             "pair_cancel": self.cmd_pair_cancel,
@@ -1932,6 +2400,7 @@ class OmaTvMoteWorker:
             }
 
     async def shutdown(self) -> None:
+        await self.caster.stop()
         await self._close_pairing()
         await self._close_active()
 
