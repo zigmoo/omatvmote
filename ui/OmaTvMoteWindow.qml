@@ -151,6 +151,34 @@ FloatingWindow {
     readonly property bool isHomePodDevice: !!(activeDevice && activeDevice.category === "homepod")
     readonly property bool isModernTvOsDevice: !!(activeDevice && !isHomePodDevice && ((deviceSpecs && deviceSpecs.supports_tvos_companion) || activeDevice.os === "TvOS"))
     readonly property bool isLegacyAtvDevice: !!(activeDevice && !isHomePodDevice && !isModernTvOsDevice)
+    // Exact physical remote profile per Apple TV hardware generation:
+    //   "homepod"         -> HomePod / HomePod mini (audio-only controls)
+    //   "legacy_aluminum" -> Apple TV 2nd/3rd Gen (AppleTV2,1 / 3,1 / 3,2): Aluminum Apple Remote
+    //   "siri_gen1"       -> Apple TV HD (4th Gen, AppleTV5,3) & 4K (1st Gen, AppleTV6,2): Black glass Siri Remote 1st Gen (MENU key)
+    //   "siri_gen2"       -> Apple TV 4K (2nd Gen, AppleTV11,1): Aluminum Siri Remote 2nd Gen (< Back chevron, Clickpad ring, Power, Mute)
+    //   "siri_gen3"       -> Apple TV 4K (3rd Gen+, AppleTV14,1+): Aluminum Siri Remote 3rd Gen (< Back chevron, Clickpad ring, Power, Mute)
+    readonly property string remoteProfile: {
+        if (isHomePodDevice) return "homepod"
+        if (isLegacyAtvDevice) return "legacy_aluminum"
+        var raw = activeDevice && activeDevice.raw_model ? String(activeDevice.raw_model) : ""
+        var gen = deviceGeneration || ""
+        if (raw === "AppleTV5,3" || raw === "AppleTV6,2" || gen.indexOf("HD") !== -1 || gen.indexOf("4K (1st Gen)") !== -1)
+            return "siri_gen1"
+        if (raw === "AppleTV11,1" || gen.indexOf("4K (2nd Gen)") !== -1)
+            return "siri_gen2"
+        if (raw === "AppleTV14,1" || gen.indexOf("4K (3rd Gen)") !== -1)
+            return "siri_gen3"
+        return isModernTvOsDevice ? "siri_gen3" : "legacy_aluminum"
+    }
+    readonly property bool isSiriRemoteGen1: remoteProfile === "siri_gen1"
+    readonly property bool isSiriRemoteGen2OrNewer: remoteProfile === "siri_gen2" || remoteProfile === "siri_gen3"
+    readonly property string remoteProfileTitle: {
+        if (remoteProfile === "legacy_aluminum") return "󰑔  Apple Remote · Gen 2/3 (DMAP)"
+        if (remoteProfile === "siri_gen1") return "󰻅  Siri Remote (1st Gen) · tvOS"
+        if (remoteProfile === "siri_gen2") return "󰻅  Siri Remote (2nd Gen) · tvOS"
+        if (remoteProfile === "siri_gen3") return "󰻅  Siri Remote (3rd Gen) · tvOS"
+        return "󰻅  Siri Remote · tvOS"
+    }
     readonly property bool companionPaired: {
         if (!activeDevice || !activeDevice.services) return false
         for (var i = 0; i < activeDevice.services.length; i++) {
@@ -2258,9 +2286,7 @@ FloatingWindow {
                                             anchors.fill: parent
                                             anchors.leftMargin: 8; anchors.rightMargin: 8
                                             PlainText {
-                                                text: window.isModernTvOsDevice
-                                                    ? "󰻅  Siri Remote · tvOS (Companion)"
-                                                    : "󰑔  Apple Remote · Gen 2/3 (DMAP)"
+                                                text: window.remoteProfileTitle
                                                 color: window.isModernTvOsDevice ? window.themeAccent : Qt.alpha(window.themeForeground, 0.82)
                                                 font.pixelSize: 10; font.bold: true
                                             }
@@ -2547,8 +2573,9 @@ FloatingWindow {
 
                                     RemoteButton {
                                         Layout.fillWidth: true
-                                        iconText: "󰅁"; labelText: "Back / Menu"
-                                        iconSize: 17
+                                        iconText: window.isSiriRemoteGen1 ? "󰍜" : "󰅁"
+                                        labelText: window.isSiriRemoteGen1 ? "Menu" : "Back / Menu"
+                                        iconSize: window.isSiriRemoteGen1 ? 14 : 17
                                         highlighted: window.flashAction === "menu"
                                         featureSupported: window.isFeatureSupported("Menu")
                                         fillColor: window.surfaceBase; hoverColor: window.surfaceHover
@@ -2710,8 +2737,10 @@ FloatingWindow {
                                             }
                                             RemoteButton {
                                                 Layout.fillWidth: true
-                                                iconText: prefs.skipSeconds === 10 ? "󰴪" : (prefs.skipSeconds === 15 ? "󱥆" : "󰶖")
-                                                iconSize: 16
+                                                iconText: window.isLegacyAtvDevice
+                                                    ? "󰑟"
+                                                    : (prefs.skipSeconds === 10 ? "󰴪" : (prefs.skipSeconds === 15 ? "󱥆" : "󰶖"))
+                                                iconSize: window.isLegacyAtvDevice ? 14 : 16
                                                 labelText: "-" + prefs.skipSeconds
                                                 highlighted: window.flashAction === "skip_backward"
                                                 featureSupported: window.isFeatureSupported("SkipBackward")
@@ -2732,8 +2761,10 @@ FloatingWindow {
                                             }
                                             RemoteButton {
                                                 Layout.fillWidth: true
-                                                iconText: prefs.skipSeconds === 10 ? "󰵱" : (prefs.skipSeconds === 15 ? "󱤺" : "󰴆")
-                                                iconSize: 16
+                                                iconText: window.isLegacyAtvDevice
+                                                    ? "󰈑"
+                                                    : (prefs.skipSeconds === 10 ? "󰵱" : (prefs.skipSeconds === 15 ? "󱤺" : "󰴆"))
+                                                iconSize: window.isLegacyAtvDevice ? 14 : 16
                                                 labelText: "+" + prefs.skipSeconds
                                                 highlighted: window.flashAction === "skip_forward"
                                                 featureSupported: window.isFeatureSupported("SkipForward")
