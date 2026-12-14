@@ -76,38 +76,57 @@ _patch_srptools_compat()
 
 
 def _patch_airplay_playback_info_compat() -> None:
-    """Work around tvOS 27+ returning HTTP 403 to pyatv's post-/play GET /playback-info poll.
+    """tvOS 27+ AirPlay2 compatibility shims for pyatv 0.18.0.
 
-    On tvOS 27.2.1, AirPlay2 HAP pair-verify + RTSP SETUP/RECORD/POST /play/POST /rate all
-    return 200 OK, but pyatv 0.18.0's AirPlayPlayer._wait_for_media_to_end() then polls
-    HTTP/1.1 GET /playback-info which tvOS rejects with 403, causing pyatv to raise
-    AuthenticationError and immediately close the AirPlay socket before playback begins.
+    1. Keep the AirPlay2 RTSP session alive when tvOS 27+ returns HTTP 403 to pyatv's
+       post-/play GET /playback-info poll (after POST /play + POST /rate returned 200 OK).
+    2. Pin AirPlayPlayer's NTP TimingServer to UDP DEFAULT_CAST_PORT (8765) instead of
+       ephemeral port 0 so host firewalls (UFW) don't drop Apple TV clock-sync packets.
     """
     if not PYATV_AVAILABLE:
         return
     try:
+        from contextlib import asynccontextmanager
         from pyatv import exceptions as atv_exceptions
         from pyatv.protocols.airplay import player as airplay_player
+        from pyatv.protocols.raop.protocols import TimingServer
 
         orig_wait = airplay_player.AirPlayPlayer._wait_for_media_to_end
-        if getattr(orig_wait, "_omatvmote_patched", False):
-            return
+        if not getattr(orig_wait, "_omatvmote_patched", False):
+            async def _compat_wait_for_media_to_end(self) -> None:  # type: ignore[no-untyped-def]
+                try:
+                    await orig_wait(self)
+                    return
+                except atv_exceptions.AuthenticationError:
+                    conn = getattr(getattr(self, "rtsp", None), "connection", None)
+                    while True:
+                        if conn is not None and getattr(conn, "transport", None) is None:
+                            break
+                        await asyncio.sleep(1.0)
 
-        async def _compat_wait_for_media_to_end(self) -> None:  # type: ignore[no-untyped-def]
-            try:
-                await orig_wait(self)
-                return
-            except atv_exceptions.AuthenticationError:
-                # POST /play + POST /rate already succeeded (200 OK). Keep the AirPlay2 session
-                # open while AirPlayV2's /feedback loop runs until cancelled or disconnected.
-                conn = getattr(getattr(self, "rtsp", None), "connection", None)
-                while True:
-                    if conn is not None and getattr(conn, "transport", None) is None:
-                        break
-                    await asyncio.sleep(1.0)
+            _compat_wait_for_media_to_end._omatvmote_patched = True  # type: ignore[attr-defined]
+            airplay_player.AirPlayPlayer._wait_for_media_to_end = _compat_wait_for_media_to_end  # type: ignore[method-assign]
 
-        _compat_wait_for_media_to_end._omatvmote_patched = True  # type: ignore[attr-defined]
-        airplay_player.AirPlayPlayer._wait_for_media_to_end = _compat_wait_for_media_to_end  # type: ignore[method-assign]
+        if not getattr(airplay_player.timing_server, "_omatvmote_patched", False):
+            @asynccontextmanager
+            async def _fixed_port_timing_server(rtsp):  # type: ignore[no-untyped-def]
+                loop = asyncio.get_running_loop()
+                local_ip = rtsp.connection.local_ip
+                try:
+                    _, server = await loop.create_datagram_endpoint(
+                        TimingServer, local_addr=(local_ip, DEFAULT_CAST_PORT)
+                    )
+                except OSError:
+                    _, server = await loop.create_datagram_endpoint(
+                        TimingServer, local_addr=(local_ip, 0)
+                    )
+                try:
+                    yield server
+                finally:
+                    server.close()
+
+            _fixed_port_timing_server._omatvmote_patched = True  # type: ignore[attr-defined]
+            airplay_player.timing_server = _fixed_port_timing_server  # type: ignore[assignment]
     except Exception:
         pass
 
@@ -312,7 +331,7 @@ def list_hyprland_cast_sources(target_ip: str = "", port: int = DEFAULT_CAST_POR
         "lan_ip": lan_ip,
         "subnet": subnet,
         "port": int(port),
-        "ufw_command": f"sudo ufw allow from {subnet} to any port {int(port)} proto tcp",
+        "ufw_command": f"sudo ufw allow from {subnet} to any port {int(port)}",
         "firewall": fw_info,
         "gsr_available": bool(gsr_bin),
         "ffmpeg_available": bool(ffmpeg_bin),
@@ -336,16 +355,19 @@ def check_ufw_port_state(port: int = DEFAULT_CAST_PORT, subnet: str = "10.0.1.0/
     except Exception:
         ufw_active = False
 
-    port_open = False
+    tcp_open = False
+    udp_open = False
     rules_path = Path("/etc/ufw/user.rules")
     try:
         if rules_path.is_file():
             content = rules_path.read_text(encoding="utf-8", errors="ignore")
-            pat = re.compile(rf"--dport\s+{int(port)}\b.*-j\s+ACCEPT")
+            pat_tcp = re.compile(rf"-p\s+tcp\s+--dport\s+{int(port)}\b.*-j\s+ACCEPT")
+            pat_udp = re.compile(rf"-p\s+udp\s+--dport\s+{int(port)}\b.*-j\s+ACCEPT")
             for line in content.splitlines():
-                if pat.search(line):
-                    port_open = True
-                    break
+                if pat_tcp.search(line):
+                    tcp_open = True
+                if pat_udp.search(line):
+                    udp_open = True
     except Exception:
         pass
 
@@ -353,7 +375,9 @@ def check_ufw_port_state(port: int = DEFAULT_CAST_PORT, subnet: str = "10.0.1.0/
         "ufw_active": ufw_active,
         "port": int(port),
         "subnet": subnet,
-        "port_open": port_open or (not ufw_active),
+        "tcp_open": tcp_open or (not ufw_active),
+        "udp_open": udp_open or (not ufw_active),
+        "port_open": (tcp_open and udp_open) or (not ufw_active),
         "pkexec_available": bool(shutil.which("pkexec")),
         "ufw_available": bool(shutil.which("ufw")),
     }
@@ -523,6 +547,7 @@ class AirPlayCastManager:
         self._runner: Any = None
         self._site: Any = None
         self._gsr_err_lines: List[str] = []
+        self._http_hits: List[str] = []
         self._stderr_task: Optional[asyncio.Task[Any]] = None
 
     def state(self) -> Dict[str, Any]:
@@ -543,6 +568,7 @@ class AirPlayCastManager:
             "audio": self.audio,
             "port": self.port,
             "stream_url": self.stream_url if alive else "",
+            "http_hits": list(self._http_hits[-10:]) if alive else [],
         }
 
     def _clean_hls_dir(self) -> None:
@@ -563,11 +589,18 @@ class AirPlayCastManager:
 
         async def handle_hls(request: Any) -> Any:
             fname = Path(request.match_info.get("name", "")).name
+            peer = request.remote or "?"
             if not re.match(r"^[A-Za-z0-9._-]{1,64}\.(m3u8|ts)$", fname):
                 return web.Response(status=404, text="Not found")
             fpath = hls_dir / fname
             if not fpath.is_file():
+                self._http_hits.append(f"{peer} {request.method} /{fname} -> 404")
+                if len(self._http_hits) > 30:
+                    self._http_hits = self._http_hits[-30:]
                 return web.Response(status=404, text="Not ready")
+            self._http_hits.append(f"{peer} {request.method} /{fname} -> 200")
+            if len(self._http_hits) > 30:
+                self._http_hits = self._http_hits[-30:]
             ctype = "application/vnd.apple.mpegurl" if fname.endswith(".m3u8") else "video/MP2T"
             return web.FileResponse(
                 path=fpath,
@@ -668,6 +701,7 @@ class AirPlayCastManager:
         await self.stop()
         self._clean_hls_dir()
         self._gsr_err_lines = []
+        self._http_hits = []
 
         lan_ip = detect_local_lan_ip(atv_address)
         if lan_ip.startswith("127."):
@@ -687,7 +721,7 @@ class AirPlayCastManager:
             "-k",
             "h264",
             "-keyint",
-            "1",
+            "2",
             "-c",
             "mpegts",
             "-cursor",
@@ -720,9 +754,9 @@ class AirPlayCastManager:
             "-f",
             "hls",
             "-hls_time",
-            "1",
+            "2",
             "-hls_list_size",
-            "5",
+            "8",
             "-hls_flags",
             "delete_segments+independent_segments+omit_endlist+temp_file",
             str(playlist_path),
@@ -768,7 +802,7 @@ class AirPlayCastManager:
             if playlist_path.is_file():
                 try:
                     txt = playlist_path.read_text(encoding="utf-8", errors="ignore")
-                    if ".ts" in txt:
+                    if txt.count(".ts") >= 2:
                         ready = True
                         break
                 except Exception:

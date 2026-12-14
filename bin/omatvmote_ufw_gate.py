@@ -63,8 +63,6 @@ def main(argv: list[str]) -> int:
         "any",
         "port",
         str(port),
-        "proto",
-        "tcp",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:

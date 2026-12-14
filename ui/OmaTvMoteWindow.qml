@@ -146,7 +146,7 @@ FloatingWindow {
     property var castSources: []
     property string castLanIp: ""
     property int castPort: 8765
-    property string castUfwCommand: "sudo ufw allow from 10.0.1.0/24 to any port 8765 proto tcp"
+    property string castUfwCommand: "sudo ufw allow from 10.0.1.0/24 to any port 8765"
     property bool castGsrAvailable: true
     property bool castFfmpegAvailable: true
     property bool castActive: false
@@ -4131,7 +4131,7 @@ FloatingWindow {
                                                 PlainText { text: "󰄬"; color: "#22c55e"; font.pixelSize: 13; font.bold: true }
                                                 PlainText {
                                                     Layout.fillWidth: true
-                                                    text: "LAN Firewall Ready — TCP " + window.castPort + " open for " + window.fwSubnet + " (~3–6s HLS buffer)"
+                                                    text: "LAN Firewall Ready — TCP+UDP " + window.castPort + " open for " + window.fwSubnet + " (~4–6s HLS buffer)"
                                                     color: window.themeForeground
                                                     font.pixelSize: 10
                                                     elide: Text.ElideRight
@@ -4158,8 +4158,8 @@ FloatingWindow {
                                                         color: window.themeForeground
                                                         font.pixelSize: 10
                                                         text: window.fwAuthorized
-                                                            ? ("Auth granted (60s) — click Step 2 to open LAN TCP port " + window.castPort + " for " + window.fwSubnet + ".")
-                                                            : ("UFW is blocking LAN TCP port " + window.castPort + ". Authorize with fingerprint/password, then open the port:")
+                                                            ? ("Auth granted (60s) — click Step 2 to open LAN TCP+UDP port " + window.castPort + " for " + window.fwSubnet + ".")
+                                                            : ("UFW needs LAN TCP+UDP port " + window.castPort + " (HLS + AirPlay clock sync). Authorize, then open:")
                                                     }
                                                     CopyButton {
                                                         objectName: "copyCastUfwButton"
